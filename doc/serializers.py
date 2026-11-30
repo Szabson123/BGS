@@ -13,9 +13,10 @@ from .models import (
 )
 from .roles import (
     DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, is_managed, is_doc_admin, managed_sections, member_sections,
-    section_people,
+    section_people, user_sections,
 )
 from .notifications import notify_active_steps
+from .substitutions import resolve_assignee
 from .conversion import can_retry, needs_conversion, request_conversion
 
 User = get_user_model()
@@ -100,6 +101,17 @@ def user_display_name(user) -> str:
     return full_name or user.username
 
 
+def substitute_for_name(step) -> str | None:
+    """Gdy krok trafił do obecnej osoby przez zastępstwo – imię i nazwisko zastępowanego (z logu przypisań)."""
+    if not step.assigned_to_id:
+        return None
+    entries = list(step.assignment_log.all())
+    last = entries[-1] if entries else None
+    if last and last.reason == StepAssignmentLog.Reason.SUBSTITUTE and last.to_user_id == step.assigned_to_id:
+        return user_display_name(last.from_user) or None
+    return None
+
+
 def serialize_assignment_log(step) -> list[dict]:
     return [
         {
@@ -130,6 +142,7 @@ def serialize_steps(version, user=None) -> list[dict]:
             'is_managed': is_managed(step.section),
             'assigned_to_id': step.assigned_to_id,
             'assigned_to_name': user_display_name(step.assigned_to),
+            'substitute_for_name': substitute_for_name(step),
             'assigned_at': step.assigned_at,
             'can_reassign': bool(user and can_reassign_step(user, step, version)),
             'assignment_log': serialize_assignment_log(step),
@@ -340,12 +353,15 @@ class AssigneesField(serializers.Field):
 
 
 def resolve_assignees(path: list[str], assignees: dict) -> dict:
-    """Każda sekcja z managerem w ścieżce musi mieć wybraną aktywną osobę z tej sekcji."""
+    """
+    Każda sekcja z managerem w ścieżce musi mieć wybraną aktywną osobę z tej sekcji.
+    W sekcji bez managera (BHP) wybór jest opcjonalny – bez niego akceptuje dowolna osoba z sekcji.
+    """
     errors, resolved = [], {}
     for section in path:
-        if not is_managed(section):
-            continue
         user_id = assignees.get(section)
+        if not user_id and not is_managed(section):
+            continue
         person = section_people(section).filter(pk=user_id).first() if user_id else None
         if not person:
             errors.append(f'Wybierz osobę z sekcji {DOC_SECTIONS[section]}, która zaakceptuje instrukcję.')
@@ -368,19 +384,28 @@ def _create_version(document, file, change_description, approval_path, user, ass
         change_type=change_type,
         uploaded_by=user,
     )
-    assignees = assignees or {}
+    chosen = assignees or {}
+    # Wybrana osoba, która ma dziś zastępstwo – krok od razu trafia do zastępcy
+    actual = {section: resolve_assignee(person, section)[0] for section, person in chosen.items()}
     now = timezone.now()
     steps = ApprovalStep.objects.bulk_create([
         ApprovalStep(
-            version=version, order=index, section=section, assigned_to=assignees.get(section),
-            assigned_by=user if section in assignees else None, assigned_at=now if section in assignees else None,
+            version=version, order=index, section=section, assigned_to=actual.get(section),
+            assigned_by=user if section in actual else None, assigned_at=now if section in actual else None,
         )
         for index, section in enumerate(approval_path, start=1)
     ])
-    StepAssignmentLog.objects.bulk_create([
-        StepAssignmentLog(step=step, to_user=step.assigned_to, by_user=user, reason=StepAssignmentLog.Reason.CREATED)
-        for step in steps if step.assigned_to
-    ])
+    Reason = StepAssignmentLog.Reason
+    log = []
+    for step in steps:
+        person = chosen.get(step.section)
+        if not person:
+            continue
+        log.append(StepAssignmentLog(step=step, to_user=person, by_user=user, reason=Reason.CREATED))
+        if step.assigned_to_id != person.id:
+            log.append(StepAssignmentLog(step=step, from_user=person, to_user=step.assigned_to, by_user=user,
+                                         reason=Reason.SUBSTITUTE, comment='Wybrana osoba ma zastępstwo'))
+    StepAssignmentLog.objects.bulk_create(log)
     if needs_conversion(version.original_filename):
         request_conversion(version)
     notify_active_steps(version, actor=user)
@@ -514,17 +539,15 @@ def is_document_author(user, version) -> bool:
 
 def can_reassign_step(user, step, version=None) -> bool:
     """
-    Zmienić osobę przy oczekującym kroku sekcji z managerem może: wskazana osoba (przekierowanie w sekcji),
-    manager sekcji, twórca instrukcji i administrator DOC.
+    Przekazać oczekujący krok innej osobie z tej samej sekcji może każdy z tej sekcji (członek albo manager)
+    – w każdej sekcji, także bez managera (BHP). Poza sekcją: twórca instrukcji i administrator DOC.
     """
     version = version or step.version
-    if not is_managed(step.section) or step.status != ApprovalStep.Status.PENDING:
-        return False
-    if version.status != DocumentVersion.Status.PENDING:
+    if step.status != ApprovalStep.Status.PENDING or version.status != DocumentVersion.Status.PENDING:
         return False
     return (
         step.assigned_to_id == user.id
-        or step.section in managed_sections(user)
+        or step.section in user_sections(user)
         or is_document_author(user, version)
         or is_doc_admin(user)
     )
@@ -532,23 +555,29 @@ def can_reassign_step(user, step, version=None) -> bool:
 
 def reassign_reason(user, step, version) -> str:
     Reason = StepAssignmentLog.Reason
-    # Kolejność: przekierowanie przez wskazaną osobę, zmiana przez twórcę (nawet jeśli jest też managerem), manager
+    # Kolejność: przekierowanie przez wskazaną osobę, zmiana przez twórcę (nawet jeśli jest też managerem),
+    # manager, inna osoba z sekcji
     if step.assigned_to_id == user.id:
         return Reason.FORWARD
     if is_document_author(user, version):
         return Reason.AUTHOR
     if step.section in managed_sections(user):
         return Reason.MANAGER
+    if step.section in member_sections(user):
+        return Reason.FORWARD
     return Reason.ADMIN
 
 
 def can_decide_step(user, step) -> bool:
     """
     Sekcja z managerem: wskazana osoba albo manager sekcji.
-    Sekcja bez managera: dowolna osoba z sekcji.
+    Sekcja bez managera: dowolna osoba z sekcji, a po przekazaniu konkretnej osobie – tylko ona.
+    (Zastępstwo przepisuje krok na zastępcę – patrz substitutions.py – więc nie wymaga tu wyjątków.)
     """
     if is_managed(step.section):
         return step.assigned_to_id == user.id or step.section in managed_sections(user)
+    if step.assigned_to_id:
+        return step.assigned_to_id == user.id
     return step.section in member_sections(user)
 
 
@@ -566,17 +595,22 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
     can_reassign = serializers.SerializerMethodField()
     can_decide = serializers.SerializerMethodField()
     is_my_team = serializers.SerializerMethodField()
+    substitute_for = serializers.SerializerMethodField()
 
     class Meta:
         model = ApprovalStep
         fields = [
             'id', 'order', 'section', 'section_label', 'document', 'version', 'steps',
-            'is_managed', 'assigned_to', 'assigned_at', 'can_reassign', 'can_decide', 'is_my_team',
+            'is_managed', 'assigned_to', 'assigned_at', 'can_reassign', 'can_decide', 'is_my_team', 'substitute_for',
         ]
 
     def _user(self):
         request = self.context.get('request')
         return request.user if request else None
+
+    def get_substitute_for(self, obj):
+        """Osoba, za którą wskazany rozpatruje krok w zastępstwie (albo None)."""
+        return substitute_for_name(obj)
 
     def get_is_managed(self, obj):
         return is_managed(obj.section)

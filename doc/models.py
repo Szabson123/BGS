@@ -254,6 +254,8 @@ class StepAssignmentLog(models.Model):
         FORWARD = 'FORWARD', 'Przekierowanie'
         AUTHOR = 'AUTHOR', 'Zmiana przez twórcę instrukcji'
         ADMIN = 'ADMIN', 'Zmiana przez administratora'
+        SUBSTITUTE = 'SUBSTITUTE', 'Zastępstwo'
+        SUBSTITUTE_END = 'SUBSTITUTE_END', 'Koniec zastępstwa'
 
     step = models.ForeignKey(ApprovalStep, on_delete=models.CASCADE, related_name='assignment_log')
     from_user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
@@ -297,3 +299,30 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.recipient} · {self.kind} · {self.message}"
+
+
+class Substitution(models.Model):
+    """
+    Terminowe zastępstwo w akceptacji: w dniach od–do (włącznie) oczekujące kroki nieobecnej osoby
+    są przypisane do zastępcy (tylko w sekcjach, do których zastępca należy), a nowe wskazania tej osoby
+    trafiają od razu do zastępcy. Po końcu nierozpatrzone kroki wracają do nieobecnego.
+    """
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='doc_substitutions')
+    substitute = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='doc_substituting')
+    date_from = models.DateField()
+    date_to = models.DateField()
+    comment = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    # Kiedy kroki zostały przepisane na zastępcę i kiedy wróciły (patrz substitutions.sync_substitutions)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    returned_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['date_from', 'id']
+        constraints = [
+            models.CheckConstraint(condition=models.Q(date_to__gte=models.F('date_from')), name='doc_substitution_dates'),
+            models.CheckConstraint(condition=~models.Q(user=models.F('substitute')), name='doc_substitution_not_self'),
+        ]
+
+    def __str__(self):
+        return f"{self.user} → {self.substitute} ({self.date_from}–{self.date_to})"

@@ -1,4 +1,5 @@
 import hmac
+from datetime import date
 import os
 import secrets
 import string
@@ -22,11 +23,14 @@ from rest_framework.views import APIView
 from user.services import generate_unique_username
 from .models import (
     Family, Operation, Phase, Factory, Department, Document, DocumentVersion, ApprovalStep, ApprovalStepAttachment,
-    Notification, ChangeType, StepAssignmentLog,
+    Notification, ChangeType, StepAssignmentLog, Substitution,
 )
 from . import conversion
 from .notifications import notify_active_steps, notify_assigned, notify_version_finished, mark_step_read
 from .permissions import HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments
+from .substitutions import (
+    away_map, substitution_candidates, resolve_assignee, sync_substitutions, apply_substitution, end_substitution,
+)
 from .roles import (
     is_doc_admin, can_add_documents, set_user_doc_groups, user_sections, member_sections, managed_sections,
     is_managed, section_people, DOC_SECTIONS, SECTION_MANAGERS,
@@ -262,7 +266,10 @@ class PendingApprovalsView(APIView):
         user = request.user
         managed = managed_sections(user)
         unmanaged_member = {section for section in member_sections(user) if not is_managed(section)}
-        visibility = Q(assigned_to=user) | Q(section__in=managed | unmanaged_member)
+        sync_substitutions()  # zastępstwa, które właśnie się zaczęły / skończyły
+        # Sekcja bez managera: krok widzą wszyscy z sekcji, dopóki nie zostanie przekazany konkretnej osobie
+        visibility = (Q(assigned_to=user) | Q(section__in=managed)
+                      | Q(section__in=unmanaged_member, assigned_to__isnull=True))
         candidates = _steps_queryset().filter(
             visibility,
             status=ApprovalStep.Status.PENDING,
@@ -274,9 +281,8 @@ class PendingApprovalsView(APIView):
 
 class AssignStepView(APIView):
     """
-    Zmiana osoby przy oczekującym kroku sekcji z managerem (body: user, comment):
-    przekierowanie przez wskazaną osobę, przypisanie przez managera sekcji, zmiana przez twórcę instrukcji
-    lub administratora. Nowa osoba musi być z tej samej sekcji. Każda zmiana trafia do logu.
+    Przekazanie oczekującego kroku innej osobie z tej samej sekcji (body: user, comment) – może to zrobić
+    każdy z sekcji (także BHP), twórca instrukcji lub administrator. Każda zmiana trafia do logu.
     """
     permission_classes = [HasDocAccess]
 
@@ -289,11 +295,15 @@ class AssignStepView(APIView):
             if not can_reassign_step(request.user, step, version):
                 return Response({'detail': 'Nie możesz zmienić osoby przy tym kroku.'}, status=status.HTTP_403_FORBIDDEN)
 
-            assignee = section_people(step.section).filter(pk=request.data.get('user')).first()
-            if not assignee:
+            chosen = section_people(step.section).filter(pk=request.data.get('user')).first()
+            if not chosen:
                 return Response({'detail': 'Wybierz aktywną osobę z tej sekcji.'}, status=status.HTTP_400_BAD_REQUEST)
+            # Wybrana osoba ma dziś zastępstwo – krok dostaje zastępca
+            assignee, substitution = resolve_assignee(chosen, step.section)
             if assignee.pk == step.assigned_to_id:
-                return Response({'detail': 'Ta osoba jest już wskazana.'}, status=status.HTTP_400_BAD_REQUEST)
+                detail = (f'{user_display_name(chosen)} ma zastępstwo – krok i tak jest już u {user_display_name(assignee)}.'
+                          if substitution else 'Ta osoba jest już wskazana.')
+                return Response({'detail': detail}, status=status.HTTP_400_BAD_REQUEST)
 
             previous = step.assigned_to
             reason = reassign_reason(request.user, step, version)
@@ -302,12 +312,19 @@ class AssignStepView(APIView):
             step.assigned_at = timezone.now()
             step.save(update_fields=['assigned_to', 'assigned_by', 'assigned_at', 'updated_at'])
             StepAssignmentLog.objects.create(
-                step=step, from_user=previous, to_user=assignee, by_user=request.user, reason=reason,
+                step=step, from_user=previous, to_user=chosen, by_user=request.user, reason=reason,
                 comment=str(request.data.get('comment', '')).strip()[:2000],
             )
+            note = ''
+            if substitution:
+                StepAssignmentLog.objects.create(
+                    step=step, from_user=chosen, to_user=assignee, by_user=request.user,
+                    reason=StepAssignmentLog.Reason.SUBSTITUTE, comment='Wybrana osoba ma zastępstwo',
+                )
+                note = f' – w zastępstwie za {user_display_name(chosen)} do {substitution.date_to:%d.%m.%Y}'
             # Powiadomienie tylko, gdy krok już czeka na decyzję – przyszłe kroki powiadomią po swojej kolejce
             if step in version.active_steps():
-                notify_assigned(step, actor=request.user, previous=previous)
+                notify_assigned(step, actor=request.user, previous=previous, note=note)
 
         step = _steps_queryset().get(pk=step.pk)
         return Response(PendingApprovalSerializer(step, context={'request': request}).data)
@@ -344,10 +361,15 @@ class SectionPeopleView(APIView):
                 history[user_id] = (prev_count + count, max(filter(None, [prev_last, last])))
 
         manager_group = SECTION_MANAGERS.get(section)
+        candidates = list(section_people(section).prefetch_related('groups'))
+        away = away_map(person.id for person in candidates)
         people = []
-        for person in section_people(section).prefetch_related('groups'):
+        for person in candidates:
             count, last = history.get(person.id, (0, None))
+            absence = away.get(person.id)
             people.append({
+                'away_until': absence.date_to if absence else None,
+                'substitute_name': user_display_name(absence.substitute) if absence else '',
                 'id': person.id,
                 'name': user_display_name(person),
                 'is_manager': bool(manager_group) and any(g.name == manager_group for g in person.groups.all()),
@@ -451,6 +473,7 @@ class NotificationsView(APIView):
     permission_classes = [HasDocAccess]
 
     def get(self, request):
+        sync_substitutions()
         mine = Notification.objects.filter(recipient=request.user)
         unread = mine.filter(read_at__isnull=True).count()
         latest = mine.select_related('actor')[:NOTIFICATIONS_LIMIT]
@@ -758,3 +781,98 @@ class DocUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Upda
 
         user = self.get_queryset().get(pk=user.pk)
         return Response(DocUserSerializer(user).data)
+
+
+class SubstitutionsView(APIView):
+    """
+    Zastępstwa zalogowanego: GET – moje (nieobecności) i te, w których zastępuję; POST – nowe zastępstwo
+    (substitute, date_from, date_to, comment). Zakończone dawniej niż dziś nie są zwracane.
+    """
+    permission_classes = [HasDocAccess]
+
+    @staticmethod
+    def _row(item, today):
+        return {
+            'id': item.id,
+            'user': {'id': item.user_id, 'name': user_display_name(item.user)},
+            'substitute': {'id': item.substitute_id, 'name': user_display_name(item.substitute)},
+            'date_from': item.date_from,
+            'date_to': item.date_to,
+            'comment': item.comment,
+            'is_active': item.date_from <= today <= item.date_to,
+        }
+
+    def get(self, request):
+        sync_substitutions()
+        today = timezone.localdate()
+        current = Substitution.objects.filter(date_to__gte=today).select_related('user', 'substitute')
+        return Response({
+            'mine': [self._row(item, today) for item in current.filter(user=request.user)],
+            'substituting': [self._row(item, today) for item in current.filter(substitute=request.user)],
+        })
+
+    def post(self, request):
+        today = timezone.localdate()
+        try:
+            date_from = date.fromisoformat(str(request.data.get('date_from', '')))
+            date_to = date.fromisoformat(str(request.data.get('date_to', '')))
+        except ValueError:
+            return Response({'detail': 'Podaj daty od i do.'}, status=status.HTTP_400_BAD_REQUEST)
+        if date_to < date_from:
+            return Response({'detail': 'Data „do” nie może być wcześniejsza niż „od”.'}, status=status.HTTP_400_BAD_REQUEST)
+        if date_to < today:
+            return Response({'detail': 'Ten termin już minął.'}, status=status.HTTP_400_BAD_REQUEST)
+
+        substitute = substitution_candidates(request.user).filter(pk=request.data.get('substitute')).first()
+        if not substitute:
+            return Response({'detail': 'Wybierz aktywną osobę ze swojej sekcji akceptującej.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+        overlapping = Substitution.objects.filter(user=request.user, date_from__lte=date_to, date_to__gte=date_from)
+        if overlapping.exists():
+            return Response({'detail': 'W tym terminie masz już ustawione zastępstwo – usuń je albo wybierz inne daty.'},
+                            status=status.HTTP_400_BAD_REQUEST)
+
+        with transaction.atomic():
+            item = Substitution.objects.create(
+                user=request.user, substitute=substitute, date_from=date_from, date_to=date_to,
+                comment=str(request.data.get('comment', '')).strip()[:255],
+            )
+            if date_from <= today:
+                apply_substitution(item)  # zaczyna się dziś – kroki od razu u zastępcy
+        return Response(self._row(item, today), status=status.HTTP_201_CREATED)
+
+
+class SubstitutionDetailView(APIView):
+    """
+    Usunięcie (zakończenie) własnego zastępstwa; administrator DOC może usunąć dowolne.
+    Trwające: nierozpatrzone kroki, które przyszły do zastępcy, wracają do nieobecnego.
+    """
+    permission_classes = [HasDocAccess]
+
+    def delete(self, request, substitution_id):
+        item = get_object_or_404(Substitution, pk=substitution_id)
+        if item.user_id != request.user.id and not is_doc_admin(request.user):
+            return Response({'detail': 'To nie Twoje zastępstwo.'}, status=status.HTTP_403_FORBIDDEN)
+        with transaction.atomic():
+            if item.applied_at and not item.returned_at:
+                end_substitution(item)  # trwające – nierozpatrzone kroki wracają do nieobecnego
+            item.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SubstitutionCandidatesView(APIView):
+    """Osoby, które mogą zastępować zalogowanego: aktywne, z co najmniej jednej wspólnej sekcji akceptującej."""
+    permission_classes = [HasDocAccess]
+
+    def get(self, request):
+        people = list(substitution_candidates(request.user))
+        away = away_map(person.id for person in people)
+        return Response({
+            # Bez sekcji akceptującej zastępstwo nie ma sensu – front pokazuje wtedy wyjaśnienie zamiast formularza
+            'has_sections': bool(user_sections(request.user)),
+            'people': [
+                {'id': person.id, 'name': user_display_name(person),
+                 'away_until': away[person.id].date_to if person.id in away else None}
+                for person in people
+            ],
+        })

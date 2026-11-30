@@ -5,6 +5,8 @@ Role i sekcje modułu BGS::DOC (grupy Django z prefiksem doc_, więc dają też 
 - Sekcje to grupy osób akceptujących. Sekcje z managerem (Quality, Production, Engineering) działają
   dwustopniowo: krok trafia najpierw do managera sekcji, a ten wskazuje osobę, która go rozpatrzy
   (manager może też zdecydować sam). W sekcjach bez managera (BHP) decyduje dowolna osoba z sekcji.
+- W każdej sekcji każdy jej członek może przekazać krok innej osobie z tej samej sekcji
+  (w BHP od tej chwili decyduje tylko ta osoba).
 """
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group

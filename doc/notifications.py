@@ -5,6 +5,7 @@ Powiadomienia modułu DOC – tworzone w tej samej transakcji co zdarzenie, któ
   (TO_ASSIGN); w sekcji bez managera – jej członkowie (TO_DECIDE)
 - zmiana osoby (manager / przekierowanie / twórca) przy aktywnym kroku: nowa osoba (ASSIGNED)
 - wersja zatwierdzona / odrzucona: dodający wersję (APPROVED / REJECTED)
+- zastępstwo: krok przepisany na zastępcę (ASSIGNED, z dopiskiem „w zastępstwie”), po końcu – z powrotem
 Wykonawca zdarzenia nie dostaje powiadomienia o własnej akcji.
 """
 from django.contrib.auth import get_user_model
@@ -47,15 +48,18 @@ def notify_active_steps(version, actor=None) -> None:
                     f"{_label(version)} czeka na akceptację sekcji {section}.", version, step, actor)
 
 
-def notify_assigned(step: ApprovalStep, actor, previous=None) -> None:
+def notify_assigned(step: ApprovalStep, actor, previous=None, note: str = '') -> None:
     """Nowa osoba przy aktywnym kroku. „Do przypisania” u managerów i powiadomienie poprzedniej osoby tracą ważność."""
-    mark_step_read(step, kinds=[Kind.TO_ASSIGN])
+    # „Do przypisania” (managerowie) i „czeka na sekcję” (BHP) – krok ma już konkretną osobę
+    mark_step_read(step, kinds=[Kind.TO_ASSIGN, Kind.TO_DECIDE])
     if previous:
-        Notification.objects.filter(step=step, recipient=previous, read_at__isnull=True).update(read_at=timezone.now())
+        # Poprzednia osoba i jej zastępcy – krok już nie jest dla nich
+        Notification.objects.filter(step=step, read_at__isnull=True).exclude(recipient=step.assigned_to).update(
+            read_at=timezone.now())
     section = DOC_SECTIONS.get(step.section, step.section)
     # Kto przekazał – widać w powiadomieniu (actor)
     _create([step.assigned_to], Kind.ASSIGNED,
-            f"{_label(step.version)} – przypisano Ci akceptację ({section}).", step.version, step, actor)
+            f"{_label(step.version)} – przypisano Ci akceptację ({section}){note}.", step.version, step, actor)
 
 
 def notify_version_finished(version, actor, comment: str = '') -> None:

@@ -484,8 +484,7 @@ class DocApiTests(APITestCase):
         response = self.assign(self.quality_member, quality_step['id'], other, 'Urlop')
         self.assertEqual(response.status_code, 200, response.content)
         self.assertEqual(response.json()['assigned_to']['id'], other.id)
-        # Po przekierowaniu poprzednia osoba nie może już nic zmienić
-        self.assertEqual(self.assign(self.quality_member, quality_step['id'], self.quality_member).status_code, 403)
+        # Po przekierowaniu poprzednia osoba nie decyduje – rozpatruje nowa
         self.assertEqual(self.decide(self.quality_member, quality_step['id']).status_code, 403)
         self.assertEqual(self.decide(other, quality_step['id']).status_code, 200)
 
@@ -497,6 +496,160 @@ class DocApiTests(APITestCase):
         ])
         # Rozpatrzonego kroku nie da się już przekierować
         self.assertEqual(self.assign(self.quality, quality_step['id'], self.quality_member).status_code, 403)
+
+    def test_any_section_member_can_pass_step_within_section(self):
+        version = self.create_document(assignees={'doc_quality': self.quality_member.id}).json()['versions'][0]
+        quality_step = version['approval_steps'][0]
+        other = make_user('qmember2', 'doc_quality')
+
+        # Każdy z Quality może przekazać krok osobie z Quality – także ten, kto go nie ma (i ponownie poprzednik)
+        self.assertEqual(self.assign(other, quality_step['id'], other).status_code, 200)
+        self.assertEqual(self.assign(self.quality_member, quality_step['id'], self.quality_member).status_code, 200)
+        self.assertEqual(StepAssignmentLog.objects.filter(step_id=quality_step['id']).last().reason, 'FORWARD')
+        # Spoza sekcji – nie; do osoby spoza sekcji – nie
+        self.assertEqual(self.assign(self.bhp, quality_step['id'], other).status_code, 403)
+        self.assertEqual(self.assign(other, quality_step['id'], self.bhp).status_code, 400)
+
+    def test_author_may_pick_bhp_person_optionally(self):
+        other = make_user('bhp2', 'doc_bhp')
+        # Bez wyboru – krok BHP czeka na dowolną osobę z sekcji
+        step = self.create_document(path=('doc_bhp',)).json()['versions'][0]['approval_steps'][0]
+        self.assertFalse(step['assigned_to_name'])
+
+        # Z wyborem – decyduje tylko wskazana osoba
+        response = self.create_document(path=('doc_bhp',), assignees={'doc_bhp': other.id})
+        self.assertEqual(response.status_code, 201, response.content)
+        step = response.json()['versions'][0]['approval_steps'][0]
+        self.assertEqual(step['assigned_to_name'], 'bhp2')
+        self.assertEqual(self.decide(self.bhp, step['id']).status_code, 403)
+        self.assertEqual(self.decide(other, step['id']).status_code, 200)
+
+        # Osoba spoza BHP – błąd
+        response = self.create_document(path=('doc_bhp',), assignees={'doc_bhp': self.quality_member.id})
+        self.assertEqual(response.status_code, 400)
+
+    def test_bhp_member_passes_step_to_another_bhp_member(self):
+        other = make_user('bhp2', 'doc_bhp')
+        version = self.create_document(path=('doc_bhp',)).json()['versions'][0]
+        bhp_step = version['approval_steps'][0]
+
+        # Krok BHP czeka na całą sekcję – każdy z BHP widzi go i może przekazać
+        self.client.force_authenticate(self.bhp)
+        item = self.client.get('/api/doc/approvals/').json()[0]
+        self.assertEqual((item['can_decide'], item['can_reassign']), (True, True))
+        self.assertTrue(any(n['kind'] == 'TO_DECIDE' and not n['is_read'] for n in self.notifications(other)['results']))
+
+        response = self.assign(self.bhp, bhp_step['id'], other, 'To Twój obszar')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['assigned_to']['id'], other.id)
+
+        # Teraz decyduje tylko wskazana osoba; reszta BHP nie ma kroku w skrzynce, ale może go dalej przekazać
+        self.client.force_authenticate(self.bhp)
+        self.assertEqual(self.client.get('/api/doc/approvals/').json(), [])
+        self.assertEqual(self.decide(self.bhp, bhp_step['id']).status_code, 403)
+        self.assertTrue(any(n['kind'] == 'ASSIGNED' and not n['is_read'] for n in self.notifications(other)['results']))
+        self.assertFalse(any(n['kind'] == 'TO_DECIDE' and not n['is_read'] for n in self.notifications(other)['results']))
+        self.client.force_authenticate(other)
+        self.assertEqual([i['id'] for i in self.client.get('/api/doc/approvals/').json()], [bhp_step['id']])
+        self.assertEqual(self.assign(other, bhp_step['id'], self.bhp).status_code, 200)
+        self.assertEqual(self.decide(self.bhp, bhp_step['id']).status_code, 200)
+
+    def substitute(self, user, stand_in, days_from=0, days_to=3):
+        today = timezone.localdate()
+        self.client.force_authenticate(user)
+        return self.client.post('/api/doc/substitutions/', {
+            'substitute': stand_in.id, 'date_from': str(today + timedelta(days=days_from)),
+            'date_to': str(today + timedelta(days=days_to)), 'comment': 'Urlop',
+        }, format='json')
+
+    def step_of(self, document_id, index=0):
+        self.client.force_authenticate(self.admin)
+        return self.client.get(f'/api/doc/documents/{document_id}/').json()['versions'][0]['approval_steps'][index]
+
+    def test_substitution_validation(self):
+        stand_in = make_user('qmember2', 'doc_quality')
+        self.client.force_authenticate(self.quality_member)
+        response = self.client.get('/api/doc/substitutions/candidates/').json()
+        self.assertTrue(response['has_sections'])
+        self.assertIn(stand_in.id, [p['id'] for p in response['people']])
+        self.assertNotIn(self.bhp.id, [p['id'] for p in response['people']])
+        self.assertEqual(self.substitute(self.quality_member, self.bhp).status_code, 400)  # spoza sekcji
+        self.assertEqual(self.substitute(self.quality_member, stand_in, 0, -1).status_code, 400)  # do < od
+        self.assertEqual(self.substitute(self.quality_member, stand_in).status_code, 201)
+        self.assertEqual(self.substitute(self.quality_member, stand_in, 2, 5).status_code, 400)  # nakłada się
+        # Obcy nie usunie cudzego zastępstwa
+        substitution_id = self.client.get('/api/doc/substitutions/').json()['mine'][0]['id']
+        self.client.force_authenticate(make_user('author2', 'doc_author'))
+        self.assertEqual(self.client.delete(f'/api/doc/substitutions/{substitution_id}/').status_code, 403)
+
+    def test_substitution_moves_pending_steps_and_returns_them(self):
+        stand_in = make_user('qmember2', 'doc_quality')
+        document = self.create_document(assignees={'doc_quality': self.quality_member.id}).json()
+        step_id = document['versions'][0]['approval_steps'][0]['id']
+
+        # Start dziś: oczekujący krok przechodzi na zastępcę – jest „przypisany” do niego
+        self.assertEqual(self.substitute(self.quality_member, stand_in).status_code, 201)
+        step = self.step_of(document['id'])
+        self.assertEqual((step['assigned_to_name'], step['substitute_for_name']), ('qmember2', 'qmember'))
+        self.assertTrue(any('w zastępstwie' in n['message'] for n in self.notifications(stand_in)['results']))
+        self.client.force_authenticate(stand_in)
+        inbox = self.client.get('/api/doc/approvals/').json()
+        self.assertEqual([(i['id'], i['can_decide'], i['substitute_for']) for i in inbox], [(step_id, True, 'qmember')])
+        self.client.force_authenticate(self.quality_member)
+        self.assertEqual(self.client.get('/api/doc/approvals/').json(), [])
+
+        # „Zakończ”: nierozpatrzony krok wraca do nieobecnego
+        substitution_id = self.client.get('/api/doc/substitutions/').json()['mine'][0]['id']
+        self.assertEqual(self.client.delete(f'/api/doc/substitutions/{substitution_id}/').status_code, 204)
+        step = self.step_of(document['id'])
+        self.assertEqual((step['assigned_to_name'], step['substitute_for_name']), ('qmember', None))
+        reasons = [entry['reason'] for entry in step['assignment_log']]
+        self.assertEqual(reasons, ['CREATED', 'SUBSTITUTE', 'SUBSTITUTE_END'])
+        self.assertEqual(self.decide(stand_in, step_id).status_code, 403)
+        self.assertEqual(self.decide(self.quality_member, step_id).status_code, 200)
+
+    def test_choosing_absent_person_assigns_substitute(self):
+        stand_in = make_user('qmember2', 'doc_quality')
+        self.substitute(self.quality_member, stand_in)
+
+        # Twórca wybiera nieobecną osobę – krok od razu u zastępcy
+        document = self.create_document(assignees={'doc_quality': self.quality_member.id}).json()
+        step = document['versions'][0]['approval_steps'][0]
+        self.assertEqual((step['assigned_to_name'], step['substitute_for_name']), ('qmember2', 'qmember'))
+        # Okno wyboru osoby pokazuje nieobecność i do kogo trafi krok
+        self.client.force_authenticate(self.author)
+        people = {p['id']: p for p in self.client.get('/api/doc/section-people/?section=doc_quality').json()}
+        self.assertEqual(people[self.quality_member.id]['substitute_name'], 'qmember2')
+
+        # Przekierowanie na nieobecną osobę – też trafia do zastępcy
+        other = self.create_document(assignees={'doc_quality': self.quality.id}).json()
+        other_step = other['versions'][0]['approval_steps'][0]
+        response = self.assign(self.quality, other_step['id'], self.quality_member)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(response.json()['assigned_to']['id'], stand_in.id)
+        self.assertEqual(response.json()['substitute_for'], 'qmember')
+
+    def test_future_substitution_starts_and_ends_on_its_dates(self):
+        stand_in = make_user('qmember2', 'doc_quality')
+        document = self.create_document(assignees={'doc_quality': self.quality_member.id}).json()
+        self.assertEqual(self.substitute(self.quality_member, stand_in, 1, 2).status_code, 201)
+        self.assertEqual(self.step_of(document['id'])['assigned_to_name'], 'qmember')  # jeszcze nie dziś
+
+        today = timezone.localdate()
+        with mock.patch('doc.substitutions.timezone.localdate', return_value=today + timedelta(days=1)):
+            self.notifications(stand_in)  # dzwonek odpytuje – zastępstwo startuje
+        self.assertEqual(self.step_of(document['id'])['assigned_to_name'], 'qmember2')
+        with mock.patch('doc.substitutions.timezone.localdate', return_value=today + timedelta(days=3)):
+            self.notifications(stand_in)  # po terminie – krok wraca
+        self.assertEqual(self.step_of(document['id'])['assigned_to_name'], 'qmember')
+
+    def test_substitute_outside_step_section_does_not_take_it(self):
+        # Zastępca z Quality nie przejmie kroku BHP nieobecnego
+        both = make_user('both', 'doc_quality', 'doc_bhp')
+        stand_in = make_user('qmember2', 'doc_quality')
+        document = self.create_document(path=('doc_bhp',), assignees={'doc_bhp': both.id}).json()
+        self.assertEqual(self.substitute(both, stand_in).status_code, 201)
+        self.assertEqual(self.step_of(document['id'])['assigned_to_name'], 'both')
 
     def test_manager_sees_team_steps_and_redirects(self):
         version = self.create_document(assignees={'doc_quality': self.quality_member.id}).json()['versions'][0]
