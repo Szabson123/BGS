@@ -1,4 +1,6 @@
-from django.db.models import Prefetch, Case, When, Value, IntegerField, Q, F
+from django.db.models import (Prefetch, Case, When, Value, IntegerField, Q, F, OuterRef, Subquery, ExpressionWrapper,
+                              DurationField)
+from django.db.models.functions import Coalesce, Now
 from django_filters.rest_framework import DjangoFilterBackend
 from django.shortcuts import get_object_or_404
 from django.db import transaction
@@ -313,8 +315,20 @@ class BreakdownListViewToReport(CurrentWorkshopMixin, ListAPIView):
             return Breakdown.objects.filter(machine__department_id__in=dept_ids)
         return super().get_queryset()
 
+    # ?ordering=duration | -duration (czas „Trwało”); domyślnie najnowsze zgłoszenia na górze
+    REPORT_ORDERINGS = {
+        'duration': ('duration', '-created_at'),
+        '-duration': ('-duration', '-created_at'),
+    }
+
     def get_queryset(self):
         qs = self.get_workshop_or_department_scope()
+
+        ordering = self.REPORT_ORDERINGS.get(self.request.query_params.get('ordering', ''))
+        if ordering:
+            qs = annotate_breakdown_duration(qs)
+        else:
+            ordering = ('-created_at',)
 
         return (qs
                 .select_related('machine', 'machine__line', 'reporter')
@@ -326,7 +340,21 @@ class BreakdownListViewToReport(CurrentWorkshopMixin, ListAPIView):
                     Prefetch('additional',
                              AdditionalEndingBreakdownInfo.objects
                             .select_related('closing_breakdown_type', 'responsible_for_breakdown')))
-                .order_by('-created_at'))
+                .order_by(*ordering))
+
+
+def annotate_breakdown_duration(queryset):
+    """Trwało = od zgłoszenia do zakończenia (ED); niezakończone liczone do teraz – jak w raporcie na froncie."""
+    ended_at = (BreakdownMove.objects
+                .filter(breakdown=OuterRef('pk'), status=BreakdownMove.Status.ENDED)
+                .order_by('created_at')
+                .values('created_at')[:1])
+    return queryset.annotate(
+        duration=ExpressionWrapper(
+            Coalesce(Subquery(ended_at), Now()) - F('created_at'),
+            output_field=DurationField(),
+        )
+    )
 
 
 class ClosingBreakdownTypesViewset(WorkshopContextMixin, viewsets.ModelViewSet):
@@ -544,7 +572,7 @@ class ProductionWorkerViewSet(viewsets.ModelViewSet):
         # Supervisor widzi (i może usuwać) tylko pracowników swoich zespołów oraz nieprzypisanych
         return (
             production_workers_visible_to(self.request.user)
-            .prefetch_related('production_teams')
+            .prefetch_related('production_teams', 'supervised_production_teams', 'groups')
             .order_by('-id')
         )
 

@@ -24,7 +24,6 @@ router.register(r'cycle-guard/stations', CycleStationViewSet, basename='cycle-st
 
 
 urlpatterns = [
-    # UR::Cycle Guard – endpointy aplikacji master (klucz X-Api-Key)
     path('cycle-guard/agent/health/', AgentHealthView.as_view(), name='cycle-agent-health'),
     path('cycle-guard/agent/config/', AgentConfigView.as_view(), name='cycle-agent-config'),
     path('cycle-guard/agent/status/', AgentStatusView.as_view(), name='cycle-agent-status'),

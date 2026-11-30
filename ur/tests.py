@@ -1,4 +1,4 @@
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from django.test import TestCase
 from django.utils import timezone
 from rest_framework.test import APIClient
@@ -370,8 +370,22 @@ class ProductionTeamTests(TestCase):
         self.client.force_authenticate(self.admin)
         res = self.client.get('/api/ur/production-workers/')
         by_id = {w['id']: w for w in res.json()}
-        self.assertEqual(set(by_id), {self.worker_a.id, self.worker_b.id, self.worker_free.id})
+        self.assertEqual(
+            set(by_id),
+            {self.worker_a.id, self.worker_b.id, self.worker_free.id, self.sup_a.id, self.sup_b.id, self.sup_c.id},
+        )
         self.assertEqual(by_id[self.worker_a.id]['teams'], [{'id': self.team_a.id, 'name': 'Zespół A'}])
+        self.assertFalse(by_id[self.worker_a.id]['is_supervisor'])
+        self.assertTrue(by_id[self.sup_a.id]['is_supervisor'])
+        self.assertEqual({t['id'] for t in by_id[self.sup_a.id]['supervised_teams']}, {self.team_a.id, self.team_a2.id})
+
+    def test_admin_can_add_production_supervisor_as_member(self):
+        self.client.force_authenticate(self.admin)
+        res = self.client.patch(f'/api/ur/production-teams/{self.team_b.id}/', {
+            'member_ids': [self.worker_b.id, self.sup_c.id],
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertTrue(self.team_b.members.filter(id=self.sup_c.id).exists())
 
     def test_supervisor_cannot_delete_other_team_worker(self):
         self.client.force_authenticate(self.sup_a)
@@ -604,6 +618,61 @@ class ProductionWorkerReportTests(TestCase):
         self.client.force_authenticate(ur_supervisor)
         res = self.client.get('/api/ur/all-breakdowns-to-report/?no_pagination=true')
         self.assertEqual({b['id'] for b in res.json()}, {self.bd_in_a.id, self.bd_out_a.id})
+
+
+class BreakdownReportDurationOrderingTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        prod_group, _ = Group.objects.get_or_create(name='ur_production')
+        self.worker = CustomUser.objects.create_user(username='prod_sort', password='x', is_active=True)
+        self.worker.groups.add(prod_group)
+        dept = Department.objects.create(name='Montaż')
+        CurrentDepartment.objects.create(user=self.worker, department=dept)
+        machine = Machine.objects.create(name='M1', department=dept)
+
+        now = timezone.now()
+
+        def breakdown(created_ago, ended_after=None, description='opis'):
+            bd = Breakdown.objects.create(machine=machine, description=description)
+            created = now - created_ago
+            Breakdown.objects.filter(pk=bd.pk).update(created_at=created)
+            BreakdownMove.objects.filter(pk=BreakdownMove.objects.create(
+                breakdown=bd, status=BreakdownMove.Status.REPORTED, user=self.worker).pk
+            ).update(created_at=created)
+            if ended_after is not None:
+                move = BreakdownMove.objects.create(breakdown=bd, status=BreakdownMove.Status.ENDED, user=self.worker)
+                BreakdownMove.objects.filter(pk=move.pk).update(created_at=created + ended_after)
+            return bd
+
+        # najnowsze zgłoszenie, ale trwało najdłużej (nadal otwarte -> liczone do teraz: 3h)
+        self.open_3h = breakdown(timedelta(hours=3))
+        self.ended_30m = breakdown(timedelta(days=1), ended_after=timedelta(minutes=30))
+        self.ended_2h = breakdown(timedelta(days=2), ended_after=timedelta(hours=2), description='szukane')
+
+    def _ids(self, query=''):
+        self.client.force_authenticate(self.worker)
+        res = self.client.get(f'/api/ur/all-breakdowns-to-report/?no_pagination=true{query}')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return [b['id'] for b in res.json()]
+
+    def test_default_ordering_is_newest_first(self):
+        self.assertEqual(self._ids(), [self.open_3h.id, self.ended_30m.id, self.ended_2h.id])
+
+    def test_order_by_duration_desc_and_asc(self):
+        self.assertEqual(self._ids('&ordering=-duration'), [self.open_3h.id, self.ended_2h.id, self.ended_30m.id])
+        self.assertEqual(self._ids('&ordering=duration'), [self.ended_30m.id, self.ended_2h.id, self.open_3h.id])
+
+    def test_duration_ordering_works_with_filters_and_pagination(self):
+        self.assertEqual(self._ids('&ordering=-duration&search=szukane'), [self.ended_2h.id])
+        self.assertEqual(self._ids('&ordering=-duration&status=ED'), [self.ended_2h.id, self.ended_30m.id])
+
+        self.client.force_authenticate(self.worker)
+        res = self.client.get('/api/ur/all-breakdowns-to-report/?ordering=-duration')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual([b['id'] for b in res.json()['results']], [self.open_3h.id, self.ended_2h.id, self.ended_30m.id])
+
+    def test_unknown_ordering_falls_back_to_default(self):
+        self.assertEqual(self._ids('&ordering=password'), [self.open_3h.id, self.ended_30m.id, self.ended_2h.id])
 
 
 class BreakdownCancelAndAppendTests(TestCase):

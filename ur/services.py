@@ -10,12 +10,14 @@ from user.models import CustomUser
 from user.permissions import is_production_admin
 
 
-NON_PRODUCTION_WORKER_GROUPS = ['ur_admin', 'ur_owner', 'ur_production_supervisor', 'ur_supervisor', 'ur_worker', 'ur_cordinator']
+PRODUCTION_GROUPS = ['ur_production', 'ur_production_supervisor']
+NON_PRODUCTION_WORKER_GROUPS = ['ur_admin', 'ur_owner', 'ur_supervisor', 'ur_worker', 'ur_cordinator']
 
 
 def production_workers_queryset():
+    """Pracownicy produkcji razem z supervisorami produkcji (bez ról UR i superuserów)."""
     return (
-        CustomUser.objects.filter(groups__name='ur_production')
+        CustomUser.objects.filter(groups__name__in=PRODUCTION_GROUPS)
         .exclude(groups__name__in=NON_PRODUCTION_WORKER_GROUPS)
         .exclude(is_superuser=True)
         .distinct()
@@ -23,11 +25,12 @@ def production_workers_queryset():
 
 
 def production_workers_visible_to(user):
-    """Admin widzi wszystkich; supervisor pracowników ze swoich zespołów oraz nieprzypisanych do żadnego zespołu."""
+    """Admin widzi wszystkich (także supervisorów); supervisor pracowników ze swoich zespołów oraz nieprzypisanych."""
     qs = production_workers_queryset()
     if is_production_admin(user):
         return qs
-    return qs.filter(
+    # Supervisor nie widzi (ani nie może usunąć) innych supervisorów
+    return qs.exclude(groups__name='ur_production_supervisor').filter(
         Q(production_teams__supervisors=user) | Q(production_teams__isnull=True)
     ).distinct()
 
