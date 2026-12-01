@@ -116,7 +116,11 @@ class NotifierPanelTests(NotifierBase):
         client.force_authenticate(self.owner)
         data = client.get(self.url()).json()
         self.assertEqual(data['code'], self.notifier.code)
-        self.assertEqual([s['value'] for s in data['sounds']], ['sms', 'ding', 'triple', 'alarm'])
+        self.assertEqual([s['value'] for s in data['sounds']],
+                         ['sms', 'ding', 'triple', 'alarm',
+                          'bass_double', 'bass_gong', 'bass_down', 'bass_pulse', 'bass_knock'])
+        # Każdy dźwięk z listy wyboru ma swoje tony – inaczej aplikacja dostałaby pustą sekwencję
+        self.assertTrue(all(s['tones'] for s in data['sounds']))
         self.assertFalse(data['online'])
 
     def test_code_created_on_first_open(self):

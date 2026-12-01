@@ -1,11 +1,3 @@
-"""
-UR Notifier – powiadomienia dźwiękowe o nowych awariach na komputerach techników.
-
-Aplikacja w zasobniku (BGS-ur-notifier, .exe) co kilka sekund pyta /api/ur/notifier/feed/?after=<ostatnie id>
-z kodem warsztatu w nagłówku X-Workshop-Code. Za każdą nową awarię piszczy jeden raz.
-Dźwięk ustawia kierownik w BGS – aplikacja dostaje gotową sekwencję tonów, więc nowe dźwięki
-nie wymagają przebudowy .exe, a panel odtwarza dokładnie to samo („Odsłuchaj”).
-"""
 from datetime import timedelta
 
 from django.utils import timezone
@@ -14,18 +6,21 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from .models import Breakdown, WorkshopNotifier
 
-# Sekwencje tonów: [częstotliwość Hz, czas ms]; 0 Hz = cisza
 SOUND_TONES: dict[str, list[list[int]]] = {
     WorkshopNotifier.Sound.SMS: [[1760, 90], [0, 70], [1760, 90]],
     WorkshopNotifier.Sound.DING: [[1320, 220]],
     WorkshopNotifier.Sound.TRIPLE: [[2000, 70], [0, 60], [2000, 70], [0, 60], [2000, 70]],
     WorkshopNotifier.Sound.ALARM: [[880, 140], [0, 40], [1175, 140], [0, 40], [1568, 220]],
+    # Basowe: 180–330 Hz i dłuższe tony – niżej małe głośniki monitorów prawie nie grają
+    WorkshopNotifier.Sound.BASS_DOUBLE: [[220, 170], [0, 100], [220, 170]],
+    WorkshopNotifier.Sound.BASS_GONG: [[196, 500]],
+    WorkshopNotifier.Sound.BASS_DOWN: [[330, 150], [0, 40], [247, 150], [0, 40], [196, 280]],
+    WorkshopNotifier.Sound.BASS_PULSE: [[185, 120], [0, 80], [185, 120], [0, 80], [185, 120]],
+    WorkshopNotifier.Sound.BASS_KNOCK: [[262, 100], [0, 130], [196, 160]],
 }
 
 FEED_LIMIT = 20
-# Po dłuższym wyłączeniu komputera nie piszczymy za awarie sprzed godzin – tylko świeże
 FEED_MAX_AGE = timedelta(minutes=15)
-# Ślad ostatniego kontaktu zapisujemy co najwyżej co tyle sekund (aplikacje pytają co 5 s)
 LAST_SEEN_THROTTLE_SECONDS = 15
 ONLINE_SECONDS = 30
 
@@ -44,8 +39,6 @@ def is_online(notifier: WorkshopNotifier) -> bool:
 
 
 class WorkshopCodeAuthentication(BaseAuthentication):
-    """Aplikacja przedstawia się kodem warsztatu w nagłówku X-Workshop-Code (bez sesji użytkownika)."""
-
     def authenticate(self, request):
         code = (request.headers.get('X-Workshop-Code') or '').strip().upper()
         if not code:
@@ -94,10 +87,6 @@ def breakdown_payload(breakdown: Breakdown) -> dict:
 
 
 def build_feed(notifier: WorkshopNotifier, after: int | None) -> dict:
-    """
-    Nowe awarie warsztatu po `after`. Bez `after` (pierwsze uruchomienie aplikacji) zwracamy tylko
-    latest_id – aplikacja zaczyna od „teraz” i nie piszczy za stare awarie.
-    """
     workshop_breakdowns = Breakdown.objects.filter(machine__workshop=notifier.workshop)
     latest_id = workshop_breakdowns.order_by('-id').values_list('id', flat=True).first() or 0
 

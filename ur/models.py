@@ -459,6 +459,11 @@ class WorkshopNotifier(BaseModel):
         DING = 'ding', 'Ding – jedno piknięcie'
         TRIPLE = 'triple', 'Trzy szybkie piknięcia'
         ALARM = 'alarm', 'Alarm – narastający'
+        BASS_DOUBLE = 'bass_double', 'Bas – dwa głębokie piknięcia'
+        BASS_GONG = 'bass_gong', 'Bas – niski gong'
+        BASS_DOWN = 'bass_down', 'Bas – opadający'
+        BASS_PULSE = 'bass_pulse', 'Bas – trzy pulsy'
+        BASS_KNOCK = 'bass_knock', 'Bas – puk-puk'
 
     workshop = models.OneToOneField(Workshop, on_delete=models.CASCADE, related_name='notifier')
     # Jawny kod – kierownik musi go móc odczytać przy konfiguracji kolejnego komputera.
