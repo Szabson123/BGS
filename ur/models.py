@@ -440,3 +440,43 @@ class CycleStationEvent(BaseModel):
     def __str__(self):
         return f"{self.station.name} – {self.kind} {self.created_at}"
 
+
+
+# Komentarz -> UR Notifier: aplikacja w zasobniku na komputerach techników piszczy raz przy każdej nowej
+# awarii warsztatu. Aplikacja zna tylko adres BGS i kod warsztatu; dźwięk wybiera kierownik tutaj.
+
+def generate_notifier_code(workshop_name: str = '') -> str:
+    """Kod do conf.json aplikacji, np. „HGR-7K2M-Q9XA” (bez mylących znaków 0/O, 1/I/L)."""
+    alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+    prefix = ''.join(ch for ch in workshop_name.upper() if ch.isascii() and ch.isalnum())[:3] or 'WRK'
+    random_part = ''.join(secrets.choice(alphabet) for _ in range(8))
+    return f'{prefix}-{random_part[:4]}-{random_part[4:]}'
+
+
+class WorkshopNotifier(BaseModel):
+    class Sound(models.TextChoices):
+        SMS = 'sms', 'SMS – dwa krótkie piknięcia'
+        DING = 'ding', 'Ding – jedno piknięcie'
+        TRIPLE = 'triple', 'Trzy szybkie piknięcia'
+        ALARM = 'alarm', 'Alarm – narastający'
+
+    workshop = models.OneToOneField(Workshop, on_delete=models.CASCADE, related_name='notifier')
+    # Jawny kod – kierownik musi go móc odczytać przy konfiguracji kolejnego komputera.
+    # Daje tylko odczyt nowych awarii warsztatu; po wycieku wystarczy wygenerować nowy.
+    code = models.CharField(max_length=32, unique=True)
+    sound = models.CharField(max_length=16, choices=Sound, default=Sound.SMS)
+
+    # Ostatni kontakt którejkolwiek aplikacji z tym kodem – informacyjnie w panelu
+    last_seen_at = models.DateTimeField(null=True, blank=True)
+    last_ip = models.GenericIPAddressField(null=True, blank=True)
+    last_hostname = models.CharField(max_length=255, blank=True, default='')
+
+    def __str__(self):
+        return f"Powiadomienia – {self.workshop.name}"
+
+    def regenerate_code(self) -> str:
+        code = generate_notifier_code(self.workshop.name)
+        while WorkshopNotifier.objects.filter(code=code).exclude(pk=self.pk).exists():
+            code = generate_notifier_code(self.workshop.name)
+        self.code = code
+        return code

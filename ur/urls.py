@@ -4,6 +4,7 @@ from .views import *
 from .cycle_guard_views import (CycleStationViewSet, AgentHealthView, AgentConfigView, AgentStatusView,
                                 AgentCommandsView, AgentCommandAckView, AgentEventView, EclipseChannelsView,
                                 EclipseNumQaView)
+from .notifier_views import NotifierFeedView, WorkshopNotifierRegenerateView, WorkshopNotifierView
 
 router = DefaultRouter()
 
@@ -30,6 +31,12 @@ urlpatterns = [
     path('cycle-guard/agent/events/', AgentEventView.as_view(), name='cycle-agent-events'),
     path('cycle-guard/eclipse/channels/', EclipseChannelsView.as_view(), name='cycle-eclipse-channels'),
     path('cycle-guard/eclipse/num-qa/', EclipseNumQaView.as_view(), name='cycle-eclipse-num-qa'),
+
+    # UR Notifier – aplikacja w zasobniku (kod warsztatu w X-Workshop-Code) i panel kierownika
+    path('notifier/feed/', NotifierFeedView.as_view(), name='notifier-feed'),
+    path('workshops/<int:workshop_id>/notifier/', WorkshopNotifierView.as_view(), name='workshop-notifier'),
+    path('workshops/<int:workshop_id>/notifier/regenerate/', WorkshopNotifierRegenerateView.as_view(),
+         name='workshop-notifier-regenerate'),
 
     path('', include(router.urls)),
     path('create/breakdown/', BreakdownCreateView.as_view(), name='craete-break-down'),
