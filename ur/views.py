@@ -27,7 +27,8 @@ from .serializers import (BreakdownListSerializer, BreakdownCreateSerializer, Br
                           ProductionTeamSerializer, ProductionTeamTransferSerializer)
 from .services import (create_breakdown_with_initial_move, MoveBreakdownService, EndBreakdownService,
                        production_workers_visible_to, transfer_production_teams, can_manage_reported_breakdown,
-                       cancel_breakdown, append_breakdown_description, update_final_description)
+                       cancel_breakdown, append_breakdown_description, update_final_description,
+                       append_repair_notes)
 from .filters import BreakdownFilter, BreakdownMoveFilter
 from .mixins import WorkshopContextMixin, CurrentWorkshopMixin, CurrentDepartmentsMixin
 from .permissions import IsURAdminOrOwnerOrReadOnlyParticipant
@@ -240,27 +241,15 @@ class BreakdownMakeEndedMove(GenericAPIView):
 
 
 class BreakdownUpdateNotesView(GenericAPIView):
+    """Uwagi z naprawy – tylko dopisywanie (bez edycji wcześniejszych i bez zmiany rozpoczynającego)."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, breakdown_id=None):
         pk = breakdown_id or request.data.get('breakdown') or request.data.get('breakdown_id')
-        breakdown = get_object_or_404(Breakdown, pk=pk)
-        description = request.data.get('description', '')
-
-        latest_move = BreakdownMove.objects.filter(breakdown=breakdown).order_by('-created_at').first()
-        if latest_move:
-            latest_move.description = description
-            latest_move.user = request.user
-            latest_move.save()
-        else:
-            BreakdownMove.objects.create(
-                breakdown=breakdown,
-                status=BreakdownMove.Status.REPORTED,
-                user=request.user,
-                description=description
-            )
-
-        return Response({"detail": "success", "description": description}, status=status.HTTP_200_OK)
+        get_object_or_404(Breakdown, pk=pk)
+        started = append_repair_notes(pk, request.user, request.data.get('description'))
+        return Response({"detail": "Dopisano uwagi z naprawy.", "description": started.description},
+                        status=status.HTTP_200_OK)
 
 
 class BreakdownCancelView(GenericAPIView):

@@ -95,6 +95,46 @@ def append_breakdown_description(breakdown_id, text):
     return breakdown
 
 
+
+# Role, które widzą akcje naprawcze w tabeli awarii (jak canDoRepairActions na froncie)
+REPAIR_ROLE_GROUPS = ['ur_admin', 'ur_owner', 'ur_supervisor', 'ur_worker']
+
+
+def has_repair_role(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    return user.is_superuser or user.groups.filter(name__in=REPAIR_ROLE_GROUPS).exists()
+
+
+@transaction.atomic
+def append_repair_notes(breakdown_id, user, text):
+    """
+    Dopisuje uwagi z naprawy w nowej linii – jak „Dopisz” przy zgłoszeniu: wcześniejszych uwag nie da się
+    zmienić ani skasować, a autorem ruchu „Rozpoczęto” zostaje osoba, która podjęła naprawę.
+    """
+    if not has_repair_role(user):
+        raise PermissionDenied("Uwagi z naprawy dopisują serwisanci UR.")
+
+    addition = (text or '').strip()
+    if not addition:
+        raise ValidationError("Wpisz treść do dopisania.")
+
+    moves = BreakdownMove.objects.select_for_update().filter(breakdown_id=breakdown_id)
+    if moves.filter(status=BreakdownMove.Status.ENDED).exists():
+        raise ValidationError("Nie można dopisywać uwag do zakończonej awarii.")
+    started = moves.filter(status=BreakdownMove.Status.STARTED).order_by('-created_at').first()
+    if started is None:
+        raise ValidationError("Naprawa nie została jeszcze rozpoczęta.")
+
+    current = (started.description or '').rstrip()
+    new_description = f"{current}\n{addition}" if current else addition
+    if len(new_description) > BreakdownMove.DESCRIPTION_MAX_LENGTH:
+        raise ValidationError(f"Uwagi z naprawy mogą mieć maksymalnie {BreakdownMove.DESCRIPTION_MAX_LENGTH} znaków.")
+
+    started.description = new_description
+    started.save(update_fields=['description', 'updated_at'])
+    return started
+
 @transaction.atomic
 def update_final_description(breakdown_id, user, text):
     """

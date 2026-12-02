@@ -492,23 +492,57 @@ class BreakdownCancelAndAppendTests(TestCase):
 class RepairNotesAndCoordinatorTests(TestCase):
     def setUp(self):
         self.client = APIClient()
+        self.worker_group, _ = Group.objects.get_or_create(name='ur_worker')
         self.technician = CustomUser.objects.create_user(username='tech', password='x', is_active=True)
+        self.technician.groups.add(self.worker_group)
         self.machine = Machine.objects.create(name='Prasa P2')
         self.breakdown = Breakdown.objects.create(machine=self.machine, description='Brak ciśnienia')
         self.move = BreakdownMove.objects.create(
             breakdown=self.breakdown, status=BreakdownMove.Status.STARTED, user=self.technician, description='Wymiana zaworu'
         )
+        self.notes_url = f'/api/ur/breakdowns/{self.breakdown.id}/update-notes/'
         self.client.force_authenticate(self.technician)
 
-    def test_technician_edits_notes_and_line_breaks_are_kept(self):
-        res = self.client.post(
-            f'/api/ur/breakdowns/{self.breakdown.id}/update-notes/',
-            {'description': 'Wymiana zaworu\nTest szczelności OK'},
-            format='json',
-        )
+    def test_notes_are_appended_and_line_breaks_are_kept(self):
+        res = self.client.post(self.notes_url, {'description': 'Test szczelności OK\nCzekamy na część'}, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.move.refresh_from_db()
-        self.assertEqual(self.move.description, 'Wymiana zaworu\nTest szczelności OK')
+        self.assertEqual(self.move.description, 'Wymiana zaworu\nTest szczelności OK\nCzekamy na część')
+
+    def test_other_technician_appends_but_repair_author_stays(self):
+        colleague = CustomUser.objects.create_user(username='tech2', password='x', is_active=True)
+        colleague.groups.add(self.worker_group)
+        started_at = self.move.created_at
+
+        self.client.force_authenticate(colleague)
+        res = self.client.post(self.notes_url, {'description': 'Dokręcone złącze'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.move.refresh_from_db()
+        self.assertEqual(self.move.description, 'Wymiana zaworu\nDokręcone złącze')
+        # „Interweniował” w raporcie nadal wskazuje osobę, która podjęła naprawę
+        self.assertEqual((self.move.user, self.move.created_at), (self.technician, started_at))
+
+    def test_user_without_repair_role_cannot_add_notes(self):
+        production = CustomUser.objects.create_user(username='prod_notes', password='x', is_active=True)
+        production.groups.add(Group.objects.get_or_create(name='ur_production')[0])
+        self.client.force_authenticate(production)
+        res = self.client.post(self.notes_url, {'description': 'Podmiana'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.move.refresh_from_db()
+        self.assertEqual(self.move.description, 'Wymiana zaworu')
+
+    def test_notes_only_during_repair_and_not_empty(self):
+        self.assertEqual(self.client.post(self.notes_url, {'description': '   '}, format='json').status_code,
+                         status.HTTP_400_BAD_REQUEST)
+
+        reported = Breakdown.objects.create(machine=self.machine)
+        BreakdownMove.objects.create(breakdown=reported, status=BreakdownMove.Status.REPORTED)
+        res = self.client.post(f'/api/ur/breakdowns/{reported.id}/update-notes/', {'description': 'X'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+        BreakdownMove.objects.create(breakdown=self.breakdown, status=BreakdownMove.Status.ENDED, user=self.technician)
+        self.assertEqual(self.client.post(self.notes_url, {'description': 'X'}, format='json').status_code,
+                         status.HTTP_400_BAD_REQUEST)
 
     def test_coordinator_can_cancel_reported_breakdown(self):
         coord_group, _ = Group.objects.get_or_create(name='ur_cordinator')
