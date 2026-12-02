@@ -3,7 +3,7 @@ from django.db.models import Q
 
 from .models import (Breakdown, BreakdownMove, WorkshopParticipant, AdditionalEndingBreakdownInfo, Machine,
                      ProductionTeam, CancelledBreakdownSnapshot)
-from rest_framework.exceptions import ValidationError
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from user.models import CustomUser
 from user.permissions import is_production_admin
 
@@ -93,6 +93,30 @@ def append_breakdown_description(breakdown_id, text):
     breakdown.description = new_description
     breakdown.save(update_fields=['description', 'updated_at'])
     return breakdown
+
+
+@transaction.atomic
+def update_final_description(breakdown_id, user, text):
+    """
+    Zmienia opis końcowy (opis ruchu „Zakończony”). Może to zrobić tylko osoba, która zakończyła awarię;
+    autor i czas zakończenia zostają bez zmian.
+    """
+    ended = (BreakdownMove.objects.select_for_update()
+             .filter(breakdown_id=breakdown_id, status=BreakdownMove.Status.ENDED)
+             .order_by('-created_at')
+             .first())
+    if ended is None:
+        raise ValidationError("Awaria nie jest zakończona – nie ma opisu końcowego.")
+    if ended.user_id != user.id:
+        raise PermissionDenied("Opis końcowy może zmienić tylko osoba, która zakończyła awarię.")
+
+    description = (text or '').strip()
+    if len(description) > BreakdownMove.DESCRIPTION_MAX_LENGTH:
+        raise ValidationError(f"Opis końcowy może mieć maksymalnie {BreakdownMove.DESCRIPTION_MAX_LENGTH} znaków.")
+
+    ended.description = description
+    ended.save(update_fields=['description', 'updated_at'])
+    return ended
 
 
 @transaction.atomic

@@ -521,3 +521,51 @@ class RepairNotesAndCoordinatorTests(TestCase):
         res = self.client.post(f'/api/ur/breakdowns/{reported.id}/cancel/', {}, format='json')
         self.assertEqual(res.status_code, status.HTTP_200_OK)
         self.assertFalse(Breakdown.objects.filter(id=reported.id).exists())
+
+
+class BreakdownFinalDescriptionTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.closer = CustomUser.objects.create_user(username='zamykajacy', password='x')
+        self.other = CustomUser.objects.create_user(username='inny', password='x')
+        self.machine = Machine.objects.create(name='Prasa P9')
+        self.breakdown = Breakdown.objects.create(machine=self.machine, description='Wyciek')
+        BreakdownMove.objects.create(breakdown=self.breakdown, status=BreakdownMove.Status.REPORTED, user=self.other)
+        self.ended = BreakdownMove.objects.create(breakdown=self.breakdown, status=BreakdownMove.Status.ENDED,
+                                                  user=self.closer, description='Wymiana uszczelki')
+        self.url = f'/api/ur/breakdowns/{self.breakdown.id}/final-description/'
+
+    def test_closer_can_edit_final_description(self):
+        created_at = self.ended.created_at
+        self.client.force_authenticate(self.closer)
+        res = self.client.post(self.url, {'description': '  Wymiana uszczelki i filtra  '}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        self.assertEqual(res.json()['description'], 'Wymiana uszczelki i filtra')
+        self.ended.refresh_from_db()
+        self.assertEqual(self.ended.description, 'Wymiana uszczelki i filtra')
+        # Autor i czas zakończenia bez zmian
+        self.assertEqual((self.ended.user, self.ended.created_at), (self.closer, created_at))
+
+    def test_other_user_cannot_edit(self):
+        self.client.force_authenticate(self.other)
+        res = self.client.post(self.url, {'description': 'Podmiana'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_403_FORBIDDEN)
+        self.ended.refresh_from_db()
+        self.assertEqual(self.ended.description, 'Wymiana uszczelki')
+
+    def test_not_ended_breakdown_rejected(self):
+        open_breakdown = Breakdown.objects.create(machine=self.machine)
+        BreakdownMove.objects.create(breakdown=open_breakdown, status=BreakdownMove.Status.STARTED, user=self.closer)
+        self.client.force_authenticate(self.closer)
+        res = self.client.post(f'/api/ur/breakdowns/{open_breakdown.id}/final-description/',
+                               {'description': 'X'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_too_long_and_anonymous_rejected(self):
+        self.client.force_authenticate(self.closer)
+        res = self.client.post(self.url, {'description': 'x' * (BreakdownMove.DESCRIPTION_MAX_LENGTH + 1)},
+                               format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.client.force_authenticate(None)
+        self.assertIn(self.client.post(self.url, {'description': 'X'}, format='json').status_code,
+                      (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))

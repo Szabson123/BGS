@@ -27,7 +27,7 @@ from .serializers import (BreakdownListSerializer, BreakdownCreateSerializer, Br
                           ProductionTeamSerializer, ProductionTeamTransferSerializer)
 from .services import (create_breakdown_with_initial_move, MoveBreakdownService, EndBreakdownService,
                        production_workers_visible_to, transfer_production_teams, can_manage_reported_breakdown,
-                       cancel_breakdown, append_breakdown_description)
+                       cancel_breakdown, append_breakdown_description, update_final_description)
 from .filters import BreakdownFilter, BreakdownMoveFilter
 from .mixins import WorkshopContextMixin, CurrentWorkshopMixin, CurrentDepartmentsMixin
 from .permissions import IsURAdminOrOwnerOrReadOnlyParticipant
@@ -276,6 +276,17 @@ class BreakdownCancelView(GenericAPIView):
             {"detail": "Zgłoszenie zostało anulowane.", "snapshot_id": snapshot.id},
             status=status.HTTP_200_OK,
         )
+
+
+class BreakdownFinalDescriptionView(GenericAPIView):
+    """Zakańczający poprawia opis końcowy zakończonej awarii (długopis w „Wszystkich awariach”)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, breakdown_id):
+        get_object_or_404(Breakdown, pk=breakdown_id)
+        ended = update_final_description(breakdown_id, request.user, request.data.get('description'))
+        return Response({"detail": "Zapisano opis końcowy.", "description": ended.description},
+                        status=status.HTTP_200_OK)
 
 
 class BreakdownAppendDescriptionView(GenericAPIView):
