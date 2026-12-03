@@ -8,7 +8,7 @@ from user.models import CustomUser
 from django.contrib.auth.models import Group
 from .models import (Workshop, Machine, Department, ProductionTeam,
                      CurrentDepartment, CurrentWorkshop, Breakdown, ResponsibleForBreakdown, BreakdownMove,
-                     CancelledBreakdownSnapshot)
+                     CancelledBreakdownSnapshot, WorkshopParticipant)
 
 
 class CurrentDepartmentMachinesTests(TestCase):
@@ -655,3 +655,46 @@ class BreakdownReportDepartmentFilterTests(TestCase):
         self.assertEqual(self.ids(), {self.bd_a.id, self.bd_c.id})
         self.assertEqual(self.ids(f'&department={self.dept_c.id}'), {self.bd_c.id})
         self.assertEqual(self.ids(f'&department={self.dept_b.id}'), set())
+
+
+class HideDjangoAdminsInWorkshopManagerTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.owner = CustomUser.objects.create_user(username='owner_wm', password='x', is_active=True)
+        self.owner.groups.add(Group.objects.get_or_create(name='ur_owner')[0])
+        self.worker = CustomUser.objects.create_user(username='worker_wm', password='x', is_active=True)
+        self.free_user = CustomUser.objects.create_user(username='free_wm', password='x', is_active=True)
+        self.superuser = CustomUser.objects.create_superuser(username='root_wm', password='x')
+        self.staff = CustomUser.objects.create_user(username='staff_wm', password='x', is_staff=True)
+
+        self.workshop = Workshop.objects.create(name='Warsztat WM', owner=self.owner)
+        self.department = Department.objects.create(name='Dział WM')
+        for user in (self.owner, self.worker, self.superuser, self.staff):
+            WorkshopParticipant.objects.create(user=user, workshop=self.workshop)
+            CurrentDepartment.objects.create(user=user, department=self.department)
+        self.client.force_authenticate(self.owner)
+
+    def user_ids(self, url, key=None):
+        res = self.client.get(url)
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return {(row[key]['id'] if key else row['id']) for row in res.json()}
+
+    def test_workshop_participants_and_candidates_hide_django_admins(self):
+        participants = self.user_ids(f'/api/ur/participants/{self.workshop.id}/', key='user_full_name')
+        self.assertEqual(participants, {self.owner.id, self.worker.id})
+
+        WorkshopParticipant.objects.filter(user__in=[self.superuser, self.staff]).delete()
+        candidates = self.user_ids(f'/api/ur/participants/{self.workshop.id}/get_available_users_to_add/')
+        self.assertIn(self.free_user.id, candidates)
+        self.assertNotIn(self.superuser.id, candidates)
+        self.assertNotIn(self.staff.id, candidates)
+
+    def test_department_participants_and_candidates_hide_django_admins(self):
+        participants = self.user_ids(f'/api/ur/department-participants/{self.department.id}/', key='user_full_name')
+        self.assertEqual(participants, {self.owner.id, self.worker.id})
+
+        CurrentDepartment.objects.filter(user__in=[self.superuser, self.staff]).delete()
+        candidates = self.user_ids(f'/api/ur/department-participants/{self.department.id}/get_available_users_to_add/')
+        self.assertIn(self.free_user.id, candidates)
+        self.assertNotIn(self.superuser.id, candidates)
+        self.assertNotIn(self.staff.id, candidates)

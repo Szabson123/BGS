@@ -515,13 +515,21 @@ class EndBreakdownOptionsView(CurrentWorkshopMixin, GenericAPIView):
         return Response(serializer.data)
 
 
+# Konta z dostępem do panelu Django (superuser / staff) nie pokazują się w managerze warsztatów –
+# ani na listach uczestników, ani do dodania; zarządza się nimi w panelu administracyjnym.
+DJANGO_ADMIN_USERS = Q(is_superuser=True) | Q(is_staff=True)
+DJANGO_ADMIN_PARTICIPANTS = Q(user__is_superuser=True) | Q(user__is_staff=True)
+
+
 class WorkshopParticipantViewset(viewsets.ModelViewSet):
     serializer_class = WorkshopParticipantSerializer
     queryset = WorkshopParticipant.objects.all()
 
     def get_queryset(self):
         workshop_id = self.kwargs.get('workshop_id')
-        qs = WorkshopParticipant.objects.select_related('user', 'workshop').filter(workshop=workshop_id)
+        qs = (WorkshopParticipant.objects.select_related('user', 'workshop')
+              .filter(workshop=workshop_id)
+              .exclude(DJANGO_ADMIN_PARTICIPANTS))
         return qs
 
     def perform_create(self, serializer):
@@ -533,7 +541,7 @@ class WorkshopParticipantViewset(viewsets.ModelViewSet):
     def get_available_users_to_add(self, request, *args, **kwargs):
         workshop_id = self.kwargs.get('workshop_id')
 
-        qs = CustomUser.objects.exclude(workshopparticipant__workshop_id=workshop_id)
+        qs = CustomUser.objects.exclude(workshopparticipant__workshop_id=workshop_id).exclude(DJANGO_ADMIN_USERS)
 
         serializer = self.get_serializer(qs, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
@@ -545,7 +553,9 @@ class DepartmentParticipantViewset(viewsets.ModelViewSet):
 
     def get_queryset(self):
         department_id = self.kwargs.get('department_id')
-        qs = CurrentDepartment.objects.select_related('user', 'department').filter(department_id=department_id)
+        qs = (CurrentDepartment.objects.select_related('user', 'department')
+              .filter(department_id=department_id)
+              .exclude(DJANGO_ADMIN_PARTICIPANTS))
         return qs
 
     def perform_create(self, serializer):
@@ -561,7 +571,7 @@ class DepartmentParticipantViewset(viewsets.ModelViewSet):
     def get_available_users_to_add(self, request, *args, **kwargs):
         department_id = self.kwargs.get('department_id')
 
-        qs = CustomUser.objects.exclude(currentdepartments__department_id=department_id)
+        qs = CustomUser.objects.exclude(currentdepartments__department_id=department_id).exclude(DJANGO_ADMIN_USERS)
 
         serializer = self.get_serializer(qs, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
