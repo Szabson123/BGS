@@ -603,3 +603,55 @@ class BreakdownFinalDescriptionTests(TestCase):
         self.client.force_authenticate(None)
         self.assertIn(self.client.post(self.url, {'description': 'X'}, format='json').status_code,
                       (status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN))
+
+
+class BreakdownReportDepartmentFilterTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+        self.workshop = Workshop.objects.create(name='Warsztat D')
+        self.other_workshop = Workshop.objects.create(name='Warsztat Inny')
+        self.dept_a = Department.objects.create(name='Montaż')
+        self.dept_b = Department.objects.create(name='Lakiernia')
+        self.dept_c = Department.objects.create(name='Pakowanie')
+
+        machine_a = Machine.objects.create(name='MA', workshop=self.workshop, department=self.dept_a)
+        machine_b = Machine.objects.create(name='MB', workshop=self.workshop, department=self.dept_b)
+        machine_c = Machine.objects.create(name='MC', workshop=self.other_workshop, department=self.dept_c)
+        self.bd_a = Breakdown.objects.create(machine=machine_a)
+        self.bd_b = Breakdown.objects.create(machine=machine_b)
+        self.bd_c = Breakdown.objects.create(machine=machine_c)
+
+        self.ur_worker = CustomUser.objects.create_user(username='ur_dept', password='x', is_active=True)
+        self.ur_worker.groups.add(Group.objects.get_or_create(name='ur_worker')[0])
+        CurrentWorkshop.objects.create(user=self.ur_worker, workshop=self.workshop)
+
+        self.production = CustomUser.objects.create_user(username='prod_dept', password='x', is_active=True)
+        self.production.groups.add(Group.objects.get_or_create(name='ur_production')[0])
+        CurrentDepartment.objects.create(user=self.production, department=self.dept_a)
+        CurrentDepartment.objects.create(user=self.production, department=self.dept_c)
+
+    def ids(self, query=''):
+        res = self.client.get(f'/api/ur/all-breakdowns-to-report/?no_pagination=true{query}')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return {b['id'] for b in res.json()}
+
+    def option_departments(self):
+        res = self.client.get('/api/ur/breakdown/raport/options/')
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return [d['name'] for d in res.json()['departments']]
+
+    def test_workshop_user_options_and_filter(self):
+        self.client.force_authenticate(self.ur_worker)
+        self.assertEqual(self.option_departments(), ['Lakiernia', 'Montaż'])  # tylko z maszyn warsztatu
+        self.assertEqual(self.ids(), {self.bd_a.id, self.bd_b.id})
+        self.assertEqual(self.ids(f'&department={self.dept_a.id}'), {self.bd_a.id})
+        self.assertEqual(self.ids(f'&department={self.dept_a.id},{self.dept_b.id}'), {self.bd_a.id, self.bd_b.id})
+        # Departament spoza warsztatu nie poszerza zakresu
+        self.assertEqual(self.ids(f'&department={self.dept_c.id}'), set())
+
+    def test_department_user_options_and_filter(self):
+        self.client.force_authenticate(self.production)
+        self.assertEqual(self.option_departments(), ['Montaż', 'Pakowanie'])  # z profilu
+        self.assertEqual(self.ids(), {self.bd_a.id, self.bd_c.id})
+        self.assertEqual(self.ids(f'&department={self.dept_c.id}'), {self.bd_c.id})
+        self.assertEqual(self.ids(f'&department={self.dept_b.id}'), set())

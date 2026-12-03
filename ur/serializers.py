@@ -319,6 +319,7 @@ class BreakdownOptionsResponseSerializer(serializers.Serializer):
     lines = LookupOptionSerializer(many=True)
     close_types = LookupOptionSerializer(many=True)
     responsibles = LookupOptionSerializer(many=True)
+    departments = LookupOptionSerializer(many=True)
 
 class BreakdownMoveOptionResponseSerializer(serializers.Serializer):
     departments = LookupOptionSerializer(many=True)

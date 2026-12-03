@@ -6,6 +6,10 @@ from .models import Breakdown, BreakdownMove
 from user.models import CustomUser
 
 
+class NumberInFilter(filters.BaseInFilter, filters.NumberFilter):
+    """Kilka liczb po przecinku: ?department=1,3"""
+
+
 class BreakdownFilter(filters.FilterSet):
     date_range = filters.DateTimeFromToRangeFilter(field_name='created_at', label='Data zgłoszenia (od-do)')
 
@@ -27,10 +31,12 @@ class BreakdownFilter(filters.FilterSet):
 
     line = filters.NumberFilter(field_name='machine__line_id', label='Linia (ID)')
     line_name = filters.CharFilter(field_name='machine__line__name', lookup_expr='icontains', label='Linia (nazwa)')
+    # Zawężenie do wybranych departamentów (w obrębie zakresu użytkownika – warsztatu albo jego departamentów)
+    department = NumberInFilter(field_name='machine__department_id', lookup_expr='in', label='Departamenty (ID po przecinku)')
 
     class Meta:
         model = Breakdown
-        fields = ['priority', 'reporter', 'machine', 'close_type', 'responsible', 'line', 'line_name']
+        fields = ['priority', 'reporter', 'machine', 'close_type', 'responsible', 'line', 'line_name', 'department']
 
     def filter_by_all_descriptions(self, queryset, name, value):
         q = (

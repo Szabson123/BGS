@@ -427,6 +427,12 @@ class BreakdownOptionsView(CurrentWorkshopMixin, GenericAPIView):
                      .values('id', 'name'))
             responsibles = ResponsibleForBreakdown.objects.filter(workshop=workshop).values('id', 'name')
             close_types = ClosingBreakdownTypes.objects.filter(workshop=workshop).values('id', 'name')
+            # Departamenty, w których są maszyny tego warsztatu – do zawężenia raportu
+            departments = (Department.objects
+                           .filter(machines__workshop=workshop)
+                           .distinct()
+                           .order_by('name')
+                           .values('id', 'name'))
         elif dept_ids is not None:
             # Produkcja / Quality: maszyny z aktualnych departamentów i słowniki warsztatów tych maszyn
             dept_machines = Machine.objects.filter(department_id__in=dept_ids)
@@ -439,6 +445,8 @@ class BreakdownOptionsView(CurrentWorkshopMixin, GenericAPIView):
                      .values('id', 'name'))
             responsibles = ResponsibleForBreakdown.objects.filter(workshop_id__in=workshop_ids).values('id', 'name')
             close_types = ClosingBreakdownTypes.objects.filter(workshop_id__in=workshop_ids).values('id', 'name')
+            # Departamenty zaznaczone w profilu
+            departments = Department.objects.filter(id__in=dept_ids).order_by('name').values('id', 'name')
         else:
             return Response({"error": "Workshop not found"}, status=status.HTTP_404_NOT_FOUND)
 
@@ -451,7 +459,8 @@ class BreakdownOptionsView(CurrentWorkshopMixin, GenericAPIView):
             "priorities": priorities,
             "statuses": statuses,
             "responsibles": responsibles,
-            "close_types": close_types
+            "close_types": close_types,
+            "departments": departments,
         }
 
         serializer = BreakdownOptionsResponseSerializer(data)
