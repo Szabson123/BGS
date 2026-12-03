@@ -1,8 +1,8 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
-from .models import Family, Operation, Phase
-from .serializers import FamilySerializer, OperationSerializer, PhaseSerializer
+from .models import Department, Factory, Family, Operation, Phase
+from .serializers import DepartmentSerializer, FactorySerializer, FamilySerializer, OperationSerializer, PhaseSerializer
 
 from .views import (
     VerifyDocumentView,
@@ -33,6 +33,11 @@ urlpatterns = [
         model=Operation, serializer_class=OperationSerializer, parent_field='family'), name='doc-operator-operations'),
     path('operator/phases/', OperatorDictionaryView.as_view(
         model=Phase, serializer_class=PhaseSerializer, parent_field='operation'), name='doc-operator-phases'),
+    # Filtry panelu stanowiska (opcjonalne zawężenie dokumentów fazy)
+    path('operator/factories/', OperatorDictionaryView.as_view(model=Factory, serializer_class=FactorySerializer),
+         name='doc-operator-factories'),
+    path('operator/departments/', OperatorDictionaryView.as_view(model=Department, serializer_class=DepartmentSerializer),
+         name='doc-operator-departments'),
     path('operator/versions/<int:version_id>/file/', OperatorVersionFileView.as_view(), name='doc-operator-version-file'),
     # Sprawdzenie aktualności wydruku po zeskanowaniu kodu DataMatrix – publiczne
     path('verify/', VerifyDocumentView.as_view(), name='doc-verify'),

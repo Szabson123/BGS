@@ -607,9 +607,16 @@ class OperatorDocumentsView(APIView):
             return Response({'detail': 'Wybierz fazę.'}, status=status.HTTP_400_BAD_REQUEST)
 
         approved = DocumentVersion.objects.filter(status=DocumentVersion.Status.APPROVED).order_by('-version_number')
+        documents = Document.objects.filter(
+            phase_id=phase_id, phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED
+        )
+        # Opcjonalne zawężenie: ?factory=<id>&department=<id> (jak filtry w „Dokumentacji”)
+        for param in ('factory', 'department'):
+            value = request.query_params.get(param, '').strip()
+            if value.isdigit():
+                documents = documents.filter(**{f'{param}_id': int(value)})
         documents = (
-            Document.objects
-            .filter(phase_id=phase_id, phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED)
+            documents
             .distinct()
             .order_by('title')
             .prefetch_related(Prefetch('versions', queryset=approved, to_attr='current_versions'))
@@ -618,7 +625,7 @@ class OperatorDocumentsView(APIView):
 
 
 class OperatorDictionaryView(APIView):
-    """Panel stanowiska: aktywne rodziny / operacje (?family=) / fazy (?operation=) – tylko do odczytu, bez logowania."""
+    """Panel stanowiska: aktywne rodziny / operacje (?family=) / fazy (?operation=) / fabryki / departamenty – tylko do odczytu, bez logowania."""
     authentication_classes = []
     permission_classes = [AllowAny]
     model = None

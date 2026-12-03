@@ -343,6 +343,32 @@ class DocApiTests(APITestCase):
         # Tylko odczyt
         self.assertEqual(self.client.post('/api/doc/operator/families/', {'name': 'X'}).status_code, 405)
 
+    def test_operator_filters_by_factory_and_department(self):
+        other_factory = Factory.objects.create(name='Zakład 2')
+        other_department = Department.objects.create(name='Lakiernia')
+        Factory.objects.create(name='Zamknięty zakład', is_active=False)
+
+        first = self.create_document().json()
+        second = self.create_document().json()
+        Document.objects.filter(pk=second['id']).update(factory=other_factory, department=other_department)
+        DocumentVersion.objects.filter(document_id__in=[first['id'], second['id']]).update(status='APPROVED')
+
+        self.client.force_authenticate(None)
+        # Słowniki filtrów – publiczne i tylko aktywne
+        factories = [f['name'] for f in self.client.get('/api/doc/operator/factories/').json()]
+        self.assertEqual(factories, ['Zakład 1', 'Zakład 2'])
+        departments = [d['name'] for d in self.client.get('/api/doc/operator/departments/').json()]
+        self.assertEqual(departments, ['Lakiernia', 'Montaż'])
+
+        url = f'/api/doc/operator/documents/?phase={self.phase.id}'
+        ids = lambda query='': {d['id'] for d in self.client.get(url + query).json()}
+        self.assertEqual(ids(), {first['id'], second['id']})
+        self.assertEqual(ids(f'&factory={self.factory.id}'), {first['id']})
+        self.assertEqual(ids(f'&department={other_department.id}'), {second['id']})
+        self.assertEqual(ids(f'&factory={self.factory.id}&department={other_department.id}'), set())
+        # Puste / błędne wartości filtra są ignorowane
+        self.assertEqual(ids('&factory=&department=abc'), {first['id'], second['id']})
+
     def test_approval_path_validation(self):
         self.assertEqual(self.create_document(path=()).status_code, 400)
         self.assertEqual(self.create_document(path=('doc_quality', 'doc_quality')).status_code, 400)
