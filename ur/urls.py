@@ -4,6 +4,7 @@ from .views import *
 from .cycle_guard_views import (CycleStationViewSet, AgentHealthView, AgentConfigView, AgentStatusView,
                                 AgentCommandsView, AgentCommandAckView, AgentEventView, EclipseChannelsView,
                                 EclipseNumQaView)
+from .priority_window_views import MachinePriorityWindowViewSet
 from .notifier_views import NotifierFeedView, WorkshopNotifierRegenerateView, WorkshopNotifierView
 
 router = DefaultRouter()
@@ -20,6 +21,7 @@ router.register(r'production-teams', ProductionTeamViewSet, basename='production
 router.register(r'notes/(?P<machine_id>\d+)', MachineNotesViewSet, basename='notes')
 router.register(r'machine-lines', MachineLineNameViewSet, basename='machine-lines')
 router.register(r'cycle-guard/stations', CycleStationViewSet, basename='cycle-stations')
+router.register(r'machine-priority-windows', MachinePriorityWindowViewSet, basename='machine-priority-windows')
 
 
 urlpatterns = [
@@ -46,6 +48,7 @@ urlpatterns = [
     path('update-notes/breakdown/', BreakdownUpdateNotesView.as_view(), name='breakdown-update-notes-body'),
     path('breakdowns/<int:breakdown_id>/cancel/', BreakdownCancelView.as_view(), name='breakdown-cancel'),
     path('breakdowns/<int:breakdown_id>/append-description/', BreakdownAppendDescriptionView.as_view(), name='breakdown-append-description'),
+    path('breakdowns/<int:breakdown_id>/set-high-priority/', BreakdownSetHighPriorityView.as_view(), name='breakdown-set-high-priority'),
     path('breakdowns/<int:breakdown_id>/final-description/', BreakdownFinalDescriptionView.as_view(), name='breakdown-final-description'),
 
     path('machines-to-current-workshop/', MachinesInCurrentWorkshop.as_view(), name='machines-to-current-workshop'),

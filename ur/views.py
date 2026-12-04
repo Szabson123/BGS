@@ -28,10 +28,10 @@ from .serializers import (BreakdownListSerializer, BreakdownCreateSerializer, Br
 from .services import (create_breakdown_with_initial_move, MoveBreakdownService, EndBreakdownService,
                        production_workers_visible_to, transfer_production_teams, can_manage_reported_breakdown,
                        cancel_breakdown, append_breakdown_description, update_final_description,
-                       append_repair_notes)
+                       append_repair_notes, set_high_priority)
 from .filters import BreakdownFilter, BreakdownMoveFilter
 from .mixins import WorkshopContextMixin, CurrentWorkshopMixin, CurrentDepartmentsMixin
-from .permissions import IsURAdminOrOwnerOrReadOnlyParticipant
+from .permissions import IsURAdminOrOwnerOrReadOnlyParticipant, can_set_breakdown_priority
 
 from user.models import CustomUser
 from user.permissions import IsProductionSupervisorOrAdmin, is_production_admin, is_quality_user, uses_department_scope
@@ -157,10 +157,11 @@ class BreakdownCreateView(CreateAPIView):
     permission_classes = [IsAuthenticated]
 
     def perform_create(self, serializer):
-            instance = create_breakdown_with_initial_move(
-                user=self.request.user,
-                Breakdown_data=serializer.validated_data
-            )
+            data = dict(serializer.validated_data)
+            # Pozostali zgłaszają bez priorytetu – może go podnieść jedynie okno priorytetu maszyny
+            if not can_set_breakdown_priority(self.request.user):
+                data['priority'] = Breakdown.Priority.NONE
+            create_breakdown_with_initial_move(user=self.request.user, Breakdown_data=data)
 
 
 class BreakdownCreateMachineHelper(ListAPIView):
@@ -288,6 +289,19 @@ class BreakdownAppendDescriptionView(GenericAPIView):
 
         updated = append_breakdown_description(breakdown_id, request.data.get('text'))
         return Response({"detail": "Dopisano do opisu.", "description": updated.description}, status=status.HTTP_200_OK)
+
+
+class BreakdownSetHighPriorityView(GenericAPIView):
+    """„Nadaj priorytet” w panelu awarii – tylko mistrz produkcji (oraz superuser)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, breakdown_id):
+        get_object_or_404(Breakdown, pk=breakdown_id)
+        if not can_set_breakdown_priority(request.user):
+            raise PermissionDenied("Priorytet awarii może nadać tylko mistrz produkcji.")
+
+        updated = set_high_priority(breakdown_id)
+        return Response({"detail": "Nadano wysoki priorytet.", "priority": updated.priority}, status=status.HTTP_200_OK)
 
 
 class BreakdownListViewToReport(CurrentWorkshopMixin, ListAPIView):

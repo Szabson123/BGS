@@ -259,6 +259,39 @@ class BreakdownMove(BaseModel):
         return f"{self.breakdown.machine.name} - {self.status} {self.created_at}"
     
 
+# Komentarz -> okno priorytetu ustawia mistrz produkcji lub kierownik warsztatu: każda awaria zgłoszona w tym czasie na maszynie
+# (albo dowolnej maszynie linii) dostaje co najmniej ten priorytet. Okno nigdy nie obniża priorytetu.
+
+class MachinePriorityWindow(BaseModel):
+    REASON_MAX_LENGTH = 500
+
+    machine = models.ForeignKey(Machine, on_delete=models.CASCADE, null=True, blank=True, related_name='priority_windows')
+    line = models.ForeignKey(MachineLineName, on_delete=models.CASCADE, null=True, blank=True, related_name='priority_windows')
+    priority = models.CharField(max_length=4, choices=Breakdown.Priority)
+    start_at = models.DateTimeField()
+    end_at = models.DateTimeField()
+    reason = models.CharField(max_length=REASON_MAX_LENGTH, null=True, blank=True)
+    created_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='machine_priority_windows')
+
+    class Meta:
+        ordering = ['-start_at']
+        indexes = [
+            models.Index(fields=['start_at', 'end_at']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=(models.Q(machine__isnull=False, line__isnull=True) |
+                           models.Q(machine__isnull=True, line__isnull=False)),
+                name='priority_window_machine_xor_line',
+            ),
+            models.CheckConstraint(condition=models.Q(end_at__gt=models.F('start_at')), name='priority_window_end_after_start'),
+        ]
+
+    def __str__(self):
+        target = self.machine.name if self.machine_id else f"Linia {self.line.name}"
+        return f"{target}: {self.priority} {self.start_at} – {self.end_at}"
+
+
 class MachineInspection(BaseModel):
     machine = models.ForeignKey(Machine, on_delete=models.CASCADE, related_name='inspections')
     date = models.DateTimeField()

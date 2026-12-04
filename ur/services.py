@@ -1,9 +1,11 @@
 from django.db import transaction
+from django.utils import timezone
 from django.db.models import Q
 
 from .models import (Breakdown, BreakdownMove, WorkshopParticipant, AdditionalEndingBreakdownInfo, Machine,
                      ProductionTeam, CancelledBreakdownSnapshot)
 from rest_framework.exceptions import PermissionDenied, ValidationError
+from .priority_windows import resolve_priority
 from user.models import CustomUser
 from user.permissions import is_production_admin
 
@@ -72,6 +74,18 @@ def cancel_breakdown(breakdown_id, user):
     )
     breakdown.delete()
     return snapshot
+
+
+@transaction.atomic
+def set_high_priority(breakdown_id):
+    """Mistrz produkcji podnosi priorytet otwartej awarii do wysokiego."""
+    breakdown = Breakdown.objects.select_for_update().get(pk=breakdown_id)
+    if breakdown.history.filter(status=BreakdownMove.Status.ENDED).exists():
+        raise ValidationError("Nie można zmienić priorytetu zakończonej awarii.")
+    if breakdown.priority != Breakdown.Priority.HIGH:
+        breakdown.priority = Breakdown.Priority.HIGH
+        breakdown.save(update_fields=['priority', 'updated_at'])
+    return breakdown
 
 
 @transaction.atomic
@@ -175,6 +189,15 @@ def transfer_production_teams(from_user, to_user, teams=None):
 
 def create_breakdown_with_initial_move(user, Breakdown_data):
     with transaction.atomic():
+        # Okno priorytetu maszyny/linii może podnieść priorytet wybrany przez zgłaszającego
+        Breakdown_data = {
+            **Breakdown_data,
+            'priority': resolve_priority(
+                Breakdown_data['machine'],
+                Breakdown_data.get('priority', Breakdown.Priority.NONE),
+                timezone.now(),
+            ),
+        }
         breakdown = Breakdown.objects.create(reporter=user, **Breakdown_data)
         BreakdownMove.objects.create(
             breakdown=breakdown,

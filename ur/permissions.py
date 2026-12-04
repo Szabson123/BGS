@@ -48,3 +48,27 @@ class IsURAdminOrOwnerOrReadOnlyParticipant(permissions.BasePermission):
             return True
 
         return request.method in permissions.SAFE_METHODS
+
+PRODUCTION_SUPERVISOR_GROUP = 'ur_production_supervisor'
+WORKSHOP_MANAGER_GROUP = 'ur_owner'
+PRIORITY_WINDOW_MANAGER_GROUPS = [PRODUCTION_SUPERVISOR_GROUP, WORKSHOP_MANAGER_GROUP]
+
+
+def can_manage_priority_windows(user) -> bool:
+    if not user or not user.is_authenticated:
+        return False
+    return user.is_superuser or user.groups.filter(name__in=PRIORITY_WINDOW_MANAGER_GROUPS).exists()
+
+
+def can_set_breakdown_priority(user) -> bool:
+    """Priorytet przy zgłaszaniu awarii wybiera tylko mistrz produkcji (oraz superuser)."""
+    if not user or not user.is_authenticated:
+        return False
+    return user.is_superuser or user.groups.filter(name=PRODUCTION_SUPERVISOR_GROUP).exists()
+
+
+class CanManagePriorityWindows(permissions.BasePermission):
+    """Priorytety maszyn – mistrz produkcji i kierownik warsztatu (oraz superuser)."""
+
+    def has_permission(self, request, view):
+        return can_manage_priority_windows(request.user)
