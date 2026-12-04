@@ -1,8 +1,12 @@
 """Okna priorytetu maszyn: mistrz produkcji lub kierownik warsztatu ustawia, że awarie zgłoszone w danym czasie
 na maszynie (lub na całej linii) mają co najmniej wybrany priorytet."""
-from django.db.models import Q
+from zoneinfo import ZoneInfo
 
-from .models import Breakdown, BreakdownMove, Machine, MachineLineName, MachinePriorityWindow
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework.exceptions import ValidationError
+
+from .models import Breakdown, BreakdownMove, Department, Machine, MachineLineName, MachinePriorityWindow
 from .permissions import PRODUCTION_SUPERVISOR_GROUP, WORKSHOP_MANAGER_GROUP
 
 PRIORITY_RANK = {
@@ -34,16 +38,64 @@ def window_priority_for(machine, at):
     return max(priorities, key=priority_rank, default=None)
 
 
+# --- Limit: jedna otwarta awaria z wysokim priorytetem na departament ---
+
+def lock_department(department_id):
+    """Blokuje wiersz departamentu do końca transakcji – dwie równoległe operacje nie nadadzą dwóch wysokich."""
+    if department_id:
+        Department.objects.select_for_update().filter(pk=department_id).first()
+
+
+def open_high_breakdown_in_department(department_id, exclude_id=None):
+    """Otwarta (niezakończona) awaria z wysokim priorytetem w departamencie albo None."""
+    if not department_id:
+        return None
+    qs = (Breakdown.objects
+          .filter(machine__department_id=department_id, priority=Breakdown.Priority.HIGH)
+          .exclude(history__status=BreakdownMove.Status.ENDED)
+          .select_related('machine', 'machine__department'))
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    return qs.order_by('created_at').first()
+
+
+def ensure_department_free_for_high(machine, exclude_id=None):
+    """Ręczne nadanie wysokiego priorytetu: blokada, gdy w departamencie jest już otwarta wysoka awaria."""
+    lock_department(machine.department_id)
+    existing = open_high_breakdown_in_department(machine.department_id, exclude_id=exclude_id)
+    if existing:
+        raise ValidationError(
+            f"W departamencie {existing.machine.department.name} jest już otwarta awaria z wysokim priorytetem: "
+            f"{existing.machine.name} (#{existing.id}). Najpierw musi zostać zakończona."
+        )
+
+
+def capped_auto_priority(machine, priority, exclude_id=None):
+    """Priorytet nadawany automatycznie (z okna): wysoki, gdy departament jest wolny, inaczej średni."""
+    if priority != Breakdown.Priority.HIGH:
+        return priority
+    lock_department(machine.department_id)
+    if open_high_breakdown_in_department(machine.department_id, exclude_id=exclude_id):
+        return Breakdown.Priority.MID
+    return priority
+
+
 def resolve_priority(machine, chosen_priority, at):
-    """Priorytet nowej awarii: wyższy z wybranego przez zgłaszającego i z okna priorytetu."""
+    """Priorytet nowej awarii: wyższy z wybranego przez zgłaszającego i z okna priorytetu.
+    Wysoki wybrany ręcznie przy zajętym departamencie – błąd; wysoki z okna – obniżony do średniego."""
+    if chosen_priority == Breakdown.Priority.HIGH:
+        ensure_department_free_for_high(machine)
+        return chosen_priority
+
     window_priority = window_priority_for(machine, at)
     if window_priority and priority_rank(window_priority) > priority_rank(chosen_priority):
-        return window_priority
+        return capped_auto_priority(machine, window_priority)
     return chosen_priority
 
 
 def raise_open_breakdowns(window) -> int:
-    """Podbija priorytet otwartych (niezakończonych) awarii zgłoszonych w czasie okna. Zwraca ich liczbę."""
+    """Podbija priorytet otwartych (niezakończonych) awarii zgłoszonych w czasie okna. Zwraca ich liczbę.
+    Wysoki dostaje najstarsza awaria w departamencie bez otwartej wysokiej, pozostałe – średni."""
     qs = Breakdown.objects.filter(
         created_at__gte=window.start_at,
         created_at__lte=window.end_at,
@@ -54,10 +106,49 @@ def raise_open_breakdowns(window) -> int:
     else:
         qs = qs.filter(machine__line_id=window.line_id)
 
-    ids = list(qs.exclude(history__status=BreakdownMove.Status.ENDED).values_list('id', flat=True))
-    if not ids:
-        return 0
-    return Breakdown.objects.filter(id__in=ids).update(priority=window.priority)
+    raised = 0
+    candidates = qs.exclude(history__status=BreakdownMove.Status.ENDED).select_related('machine').order_by('created_at')
+    for breakdown in candidates:
+        new_priority = capped_auto_priority(breakdown.machine, window.priority, exclude_id=breakdown.id)
+        if priority_rank(new_priority) > priority_rank(breakdown.priority):
+            breakdown.priority = new_priority
+            breakdown.save(update_fields=['priority', 'updated_at'])
+            raised += 1
+    return raised
+
+
+# --- Limit: jedno okno z wysokim priorytetem naraz na departament ---
+
+def window_department_ids(machine=None, line=None):
+    """Departamenty maszyn objętych oknem (maszyna albo wszystkie maszyny linii)."""
+    qs = Machine.objects.filter(pk=machine.pk) if machine else Machine.objects.filter(line=line)
+    return set(qs.exclude(department__isnull=True).values_list('department_id', flat=True))
+
+
+def conflicting_high_window(machine, line, start_at, end_at, exclude_id=None):
+    """Inne okno Wysoki nakładające się w czasie na maszyny z tych samych departamentów albo None."""
+    dept_ids = window_department_ids(machine, line)
+    if not dept_ids:
+        return None
+    qs = (MachinePriorityWindow.objects
+          .filter(priority=Breakdown.Priority.HIGH, start_at__lt=end_at, end_at__gt=start_at)
+          .filter(Q(machine__department_id__in=dept_ids) | Q(line__lines__department_id__in=dept_ids))
+          .select_related('machine', 'line')
+          .distinct())
+    if exclude_id:
+        qs = qs.exclude(pk=exclude_id)
+    return qs.order_by('start_at').first()
+
+
+# Serwer pracuje w UTC – w komunikatach pokazujemy czas polski
+LOCAL_TZ = ZoneInfo('Europe/Warsaw')
+
+
+def describe_window(window):
+    target = window.machine.name if window.machine_id else f"linia {window.line.name}"
+    start = timezone.localtime(window.start_at, LOCAL_TZ).strftime('%d.%m.%Y %H:%M')
+    end = timezone.localtime(window.end_at, LOCAL_TZ).strftime('%d.%m.%Y %H:%M')
+    return f"{target} ({start} – {end})"
 
 
 def machine_scope_q(user):

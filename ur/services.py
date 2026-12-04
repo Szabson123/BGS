@@ -5,7 +5,7 @@ from django.db.models import Q
 from .models import (Breakdown, BreakdownMove, WorkshopParticipant, AdditionalEndingBreakdownInfo, Machine,
                      ProductionTeam, CancelledBreakdownSnapshot)
 from rest_framework.exceptions import PermissionDenied, ValidationError
-from .priority_windows import resolve_priority
+from .priority_windows import ensure_department_free_for_high, resolve_priority
 from user.models import CustomUser
 from user.permissions import is_production_admin
 
@@ -79,10 +79,11 @@ def cancel_breakdown(breakdown_id, user):
 @transaction.atomic
 def set_high_priority(breakdown_id):
     """Mistrz produkcji podnosi priorytet otwartej awarii do wysokiego."""
-    breakdown = Breakdown.objects.select_for_update().get(pk=breakdown_id)
+    breakdown = Breakdown.objects.select_for_update().select_related('machine').get(pk=breakdown_id)
     if breakdown.history.filter(status=BreakdownMove.Status.ENDED).exists():
         raise ValidationError("Nie można zmienić priorytetu zakończonej awarii.")
     if breakdown.priority != Breakdown.Priority.HIGH:
+        ensure_department_free_for_high(breakdown.machine, exclude_id=breakdown.id)
         breakdown.priority = Breakdown.Priority.HIGH
         breakdown.save(update_fields=['priority', 'updated_at'])
     return breakdown

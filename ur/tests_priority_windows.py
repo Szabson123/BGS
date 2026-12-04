@@ -214,3 +214,96 @@ class PriorityWindowApiTests(PriorityWindowBase):
         self.client.force_authenticate(self.supervisor)
         self.assertEqual(self.client.delete(f'{URL}{w.id}/').status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(MachinePriorityWindow.objects.exists())
+
+
+class DepartmentHighLimitTests(PriorityWindowBase):
+    """W departamencie naraz tylko jedna otwarta awaria z wysokim priorytetem i jedno okno Wysoki."""
+
+    def end(self, bd):
+        BreakdownMove.objects.create(breakdown=bd, status=BreakdownMove.Status.ENDED)
+
+    def post_report(self, machine, priority, user):
+        self.client.force_authenticate(user)
+        return self.client.post(CREATE, {'machine': machine.id, 'priority': priority, 'description': 'x'},
+                                format='json')
+
+    def test_second_high_report_in_department_blocked(self):
+        self.report(self.machine, priority='HIGH', user=self.supervisor)
+        response = self.post_report(self.line_machine, 'HIGH', self.supervisor)
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Prasa', response.content.decode())
+        self.assertFalse(Breakdown.objects.filter(machine=self.line_machine).exists())
+
+    def test_high_in_other_department_allowed(self):
+        self.report(self.machine, priority='HIGH', user=self.supervisor)
+        self.assertEqual(self.report(self.other_machine, priority='HIGH', user=self.supervisor).priority, 'HIGH')
+
+    def test_high_allowed_again_after_previous_ended(self):
+        first = self.report(self.machine, priority='HIGH', user=self.supervisor)
+        self.end(first)
+        self.assertEqual(self.report(self.line_machine, priority='HIGH', user=self.supervisor).priority, 'HIGH')
+
+    def test_window_gives_mid_when_department_busy(self):
+        self.report(self.machine, priority='HIGH', user=self.supervisor)
+        self.window(machine=self.line_machine)
+        self.assertEqual(self.report(self.line_machine).priority, 'MID')
+
+    def test_set_high_blocked_when_department_busy(self):
+        Breakdown.objects.create(machine=self.machine, priority='HIGH')
+        other = Breakdown.objects.create(machine=self.line_machine)
+        self.client.force_authenticate(self.supervisor)
+        response = self.client.post(f'/api/ur/breakdowns/{other.id}/set-high-priority/', {}, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        other.refresh_from_db()
+        self.assertEqual(other.priority, 'NONE')
+
+    def test_window_raising_gives_high_to_oldest_only(self):
+        older = Breakdown.objects.create(machine=self.machine)
+        newer = Breakdown.objects.create(machine=self.line_machine)
+        self.client.force_authenticate(self.supervisor)
+        response = self.client.post(URL, {
+            'line': self.line.id, 'priority': 'HIGH',
+            'start_at': (self.now - timedelta(hours=1)).isoformat(),
+            'end_at': (self.now + timedelta(hours=1)).isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertEqual(response.json()['raised_breakdowns'], 2)
+        older.refresh_from_db()
+        newer.refresh_from_db()
+        self.assertEqual((older.priority, newer.priority), ('HIGH', 'MID'))
+
+    def window_payload(self, machine, start_h, end_h, priority='HIGH'):
+        return {'machine': machine.id, 'priority': priority,
+                'start_at': (self.now + timedelta(hours=start_h)).isoformat(),
+                'end_at': (self.now + timedelta(hours=end_h)).isoformat()}
+
+    def test_overlapping_high_windows_in_department_blocked(self):
+        self.window(start_at=self.now, end_at=self.now + timedelta(hours=4))
+        self.client.force_authenticate(self.supervisor)
+        response = self.client.post(URL, self.window_payload(self.line_machine, 2, 6), format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('Prasa', response.content.decode())
+
+    def test_non_overlapping_or_mid_windows_allowed(self):
+        self.window(start_at=self.now, end_at=self.now + timedelta(hours=4))
+        self.client.force_authenticate(self.supervisor)
+        later = self.client.post(URL, self.window_payload(self.line_machine, 4, 8), format='json')
+        self.assertEqual(later.status_code, status.HTTP_201_CREATED, later.content)
+        mid = self.client.post(URL, self.window_payload(self.line_machine, 1, 3, priority='MID'), format='json')
+        self.assertEqual(mid.status_code, status.HTTP_201_CREATED, mid.content)
+
+    def test_line_window_conflicts_with_machine_window_in_department(self):
+        self.window(start_at=self.now, end_at=self.now + timedelta(hours=4))
+        self.client.force_authenticate(self.supervisor)
+        response = self.client.post(URL, {
+            'line': self.line.id, 'priority': 'HIGH',
+            'start_at': (self.now + timedelta(hours=1)).isoformat(),
+            'end_at': (self.now + timedelta(hours=2)).isoformat(),
+        }, format='json')
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_editing_window_does_not_conflict_with_itself(self):
+        w = self.window(start_at=self.now, end_at=self.now + timedelta(hours=4))
+        self.client.force_authenticate(self.supervisor)
+        response = self.client.put(f'{URL}{w.id}/', self.window_payload(self.machine, 0, 6), format='json')
+        self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)

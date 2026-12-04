@@ -2,7 +2,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from .models import Breakdown, Machine, MachineLineName, MachinePriorityWindow
-from .priority_windows import lines_in_scope, machines_in_scope
+from .priority_windows import conflicting_high_window, describe_window, lines_in_scope, machines_in_scope
 from .serializers import MachineSerializer, MachineLineNameSerializer, UserSerializer
 
 
@@ -56,4 +56,14 @@ class MachinePriorityWindowSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({'machine': "Nie możesz ustawić priorytetu tej maszyny (spoza Twoich departamentów/warsztatów)."})
         if line and not lines_in_scope(user).filter(id=line.id).exists():
             raise serializers.ValidationError({'line': "Nie możesz ustawić priorytetu tej linii (spoza Twoich departamentów/warsztatów)."})
+
+        # W jednym departamencie naraz może obowiązywać tylko jedno okno z wysokim priorytetem
+        priority = attrs.get('priority', getattr(self.instance, 'priority', None))
+        if priority == Breakdown.Priority.HIGH and start_at and end_at:
+            conflict = conflicting_high_window(machine, line, start_at, end_at,
+                                               exclude_id=getattr(self.instance, 'id', None))
+            if conflict:
+                raise serializers.ValidationError(
+                    f"W tym departamencie w tym czasie obowiązuje już wysoki priorytet: {describe_window(conflict)}."
+                )
         return attrs
