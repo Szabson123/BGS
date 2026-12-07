@@ -52,7 +52,8 @@ class CycleGuardBase(TestCase):
         return self.client.get(f'{STATIONS}{self.station.id}/').data
 
     def channels_payload(self):
-        return [{k: c[k] for k in ('id', 'name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles')}
+        return [{k: c[k] for k in ('id', 'name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles',
+                                   'tester_process_name')}
                 for c in self.detail()['channels']]
 
     def kinds(self):
@@ -382,6 +383,19 @@ class ChannelConfigTests(CycleGuardBase):
         self.assertEqual(response.status_code, 400)
         foreign.refresh_from_db()
         self.assertEqual(foreign.station, other)
+
+    def test_tester_per_channel(self):
+        channels = self.channels_payload()
+        channels[0]['tester_process_name'] = 'ECSS-NEXY-M-slim02-127V-230V.exe'
+        self.assertEqual(self.client.patch(self.url(), {'channels': channels}, format='json').status_code, 200)
+        self.station.refresh_from_db()
+        self.assertEqual(self.station.config_version, 2)  # zmiana testera = nowa konfiguracja dla mistrza
+        self.assertNotIn('tester_process_name', self.detail())  # pole jest tylko w kanałach
+
+        config = self.agent.get(AGENT + 'config/').data
+        self.assertEqual([c['tester_process_name'] for c in config['channels']],
+                         ['ECSS-NEXY-M-slim02-127V-230V.exe', ''])
+        self.assertNotIn('tester_process_name', config)
 
     def test_changing_boxing_code_resets_num_qa_baseline(self):
         CycleChannel.objects.filter(pk=self.ch1.pk).update(last_num_qa=500)

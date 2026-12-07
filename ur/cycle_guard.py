@@ -125,7 +125,7 @@ def _apply_channel_counter(channel: CycleChannel, current: int, last_cycle_at) -
     if current >= channel.max_cycles > previous:
         CycleStationEvent.objects.create(
             station=channel.station, channel=channel, kind=Event.LIMIT_REACHED, counter=current,
-            message=f'{channel.label}: osiągnięto limit {channel.max_cycles} cykli – koniec produkcji.',
+            message=f'{channel.label}: osiągnięto limit {channel.max_cycles} cykli – koniec produkcji kanału.',
         )
 
 

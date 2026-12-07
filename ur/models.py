@@ -324,7 +324,7 @@ def hash_station_key(raw_key: str) -> str:
 
 
 class CycleStation(BaseModel):
-    CONFIG_FIELDS = ('settle_seconds', 'tester_process_name', 'is_active')
+    CONFIG_FIELDS = ('settle_seconds', 'is_active')
 
     name = models.CharField(max_length=255, unique=True)
     # Powiązanie z maszyną UR jest opcjonalne – stanowisko może istnieć samodzielnie
@@ -333,7 +333,6 @@ class CycleStation(BaseModel):
 
     # Konfiguracja wysyłana do mastera (każda zmiana – też kanałów – podbija config_version)
     settle_seconds = models.PositiveIntegerField(default=60)  # paczka "kompletna" po tylu sekundach bez zmian
-    tester_process_name = models.CharField(max_length=255, blank=True, default='')  # np. Tester.exe
     is_active = models.BooleanField(default=True)
     config_version = models.PositiveIntegerField(default=1)
 
@@ -356,7 +355,7 @@ class CycleStation(BaseModel):
 
     @property
     def limit_reached(self) -> bool:
-        """Wystarczy jeden kanał na limicie – staje całe stanowisko (tester jest jeden)."""
+        """Co najmniej jeden kanał na limicie (staje ten kanał i jego aplikacja testująca)."""
         return any(channel.limit_reached for channel in self.channels.all())
 
     def set_new_api_key(self) -> str:
@@ -368,9 +367,10 @@ class CycleStation(BaseModel):
 class CycleChannel(BaseModel):
     """
     Jedno miejsce, do którego loguje stanowisko: folder obserwowany + docelowy + BoxingCode z Eclipse.
-    Każdy kanał ma własny licznik i limit; zmiana NumQA dla BoxingCode w Eclipse zeruje licznik kanału.
+    Każdy kanał ma własny licznik, limit i aplikację testującą; zmiana NumQA dla BoxingCode w Eclipse
+    zeruje licznik kanału. Kanał na limicie staje sam – inne kanały stanowiska pracują dalej.
     """
-    CONFIG_FIELDS = ('name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles')
+    CONFIG_FIELDS = ('name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles', 'tester_process_name')
 
     station = models.ForeignKey(CycleStation, on_delete=models.CASCADE, related_name='channels')
     name = models.CharField(max_length=255, blank=True, default='')
@@ -379,6 +379,8 @@ class CycleChannel(BaseModel):
     watch_dir = models.CharField(max_length=500)
     dest_dir = models.CharField(max_length=500)
     max_cycles = models.PositiveIntegerField(default=69)
+    # Aplikacja testująca kanału (np. ECSS-NEXY-M.exe) – zamykana, gdy kanał dojdzie do limitu
+    tester_process_name = models.CharField(max_length=255, blank=True, default='')
 
     # Stan raportowany przez mastera
     counter = models.PositiveIntegerField(default=0)

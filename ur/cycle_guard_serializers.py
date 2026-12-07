@@ -18,7 +18,7 @@ class CycleChannelSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CycleChannel
-        fields = ['id', 'label', 'name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles',
+        fields = ['id', 'label', 'name', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles', 'tester_process_name',
                   'counter', 'limit_reached', 'last_cycle_at', 'last_num_qa', 'num_qa_checked_at']
         read_only_fields = ['counter', 'last_cycle_at', 'last_num_qa', 'num_qa_checked_at']
 
@@ -51,7 +51,7 @@ class CycleStationSerializer(serializers.ModelSerializer):
         model = CycleStation
         fields = [
             'id', 'name', 'machine', 'machine_name',
-            'channels', 'settle_seconds', 'tester_process_name', 'is_active', 'config_version',
+            'channels', 'settle_seconds', 'is_active', 'config_version',
             'limit_reached', 'worker_alive', 'worker_paused', 'last_seen_at', 'last_ip', 'last_hostname',
             'online', 'pending_commands', 'active_threats', 'created_at', 'updated_at',
         ]
@@ -220,7 +220,7 @@ class CycleStationCommandSerializer(serializers.ModelSerializer):
 class AgentChannelConfigSerializer(serializers.ModelSerializer):
     class Meta:
         model = CycleChannel
-        fields = ['id', 'label', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles']
+        fields = ['id', 'label', 'boxing_code', 'watch_dir', 'dest_dir', 'max_cycles', 'tester_process_name']
 
 
 class AgentConfigSerializer(serializers.ModelSerializer):
@@ -228,7 +228,7 @@ class AgentConfigSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = CycleStation
-        fields = ['id', 'name', 'config_version', 'channels', 'settle_seconds', 'tester_process_name', 'is_active']
+        fields = ['id', 'name', 'config_version', 'channels', 'settle_seconds', 'is_active']
 
 
 class AgentChannelStatusSerializer(serializers.Serializer):
