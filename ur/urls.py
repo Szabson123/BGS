@@ -6,6 +6,8 @@ from .cycle_guard_views import (CycleStationViewSet, AgentHealthView, AgentConfi
                                 EclipseNumQaView)
 from .priority_window_views import MachinePriorityWindowViewSet
 from .notifier_views import NotifierFeedView, WorkshopNotifierRegenerateView, WorkshopNotifierView
+from .workshop_analysis_views import (FailureCategoriesView, DurationBucketsView, MachineMttrRankingView,
+                                      MachineDowntimeRankingView)
 
 router = DefaultRouter()
 
@@ -39,6 +41,13 @@ urlpatterns = [
     path('workshops/<int:workshop_id>/notifier/', WorkshopNotifierView.as_view(), name='workshop-notifier'),
     path('workshops/<int:workshop_id>/notifier/regenerate/', WorkshopNotifierRegenerateView.as_view(),
          name='workshop-notifier-regenerate'),
+
+    # Analiza Warsztatu – każdy wykres osobnym zapytaniem (?range=24h|7d|30d|1y lub ?date_from=&date_to=)
+    path('workshop-analysis/categories/', FailureCategoriesView.as_view(), name='workshop-analysis-categories'),
+    path('workshop-analysis/duration-buckets/', DurationBucketsView.as_view(), name='workshop-analysis-duration-buckets'),
+    path('workshop-analysis/machines/mttr/', MachineMttrRankingView.as_view(), name='workshop-analysis-machines-mttr'),
+    path('workshop-analysis/machines/downtime/', MachineDowntimeRankingView.as_view(),
+         name='workshop-analysis-machines-downtime'),
 
     path('', include(router.urls)),
     path('create/breakdown/', BreakdownCreateView.as_view(), name='craete-break-down'),

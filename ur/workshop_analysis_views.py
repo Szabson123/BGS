@@ -1,0 +1,70 @@
+from rest_framework.exceptions import ValidationError
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from .mixins import CurrentWorkshopMixin
+from .permissions import CanViewWorkshopAnalysis
+from .workshop_analysis import (analysis_breakdowns, category_pareto, duration_buckets, machine_stats, parse_period,
+                                serialize_machine_row)
+
+DEFAULT_MACHINE_LIMIT = 10
+MAX_MACHINE_LIMIT = 50
+
+
+class WorkshopAnalysisView(CurrentWorkshopMixin, APIView):
+    """Baza endpointów Analizy Warsztatu: aktualny warsztat użytkownika + okres z query params."""
+    permission_classes = [IsAuthenticated, CanViewWorkshopAnalysis]
+
+    def build(self, qs, request):
+        raise NotImplementedError
+
+    def get(self, request):
+        period = parse_period(request.query_params)
+        qs = analysis_breakdowns(self.get_workshop(), period)
+        return Response({
+            'date_from': period.start,
+            'date_to': period.end,
+            **self.build(qs, request),
+        })
+
+
+class FailureCategoriesView(WorkshopAnalysisView):
+    """GET /ur/workshop-analysis/categories/ – Pareto kategorii zamknięcia awarii."""
+
+    def build(self, qs, request):
+        return category_pareto(qs)
+
+
+class DurationBucketsView(WorkshopAnalysisView):
+    """GET /ur/workshop-analysis/duration-buckets/ – rozkład awarii wg czasu trwania."""
+
+    def build(self, qs, request):
+        return duration_buckets(qs)
+
+
+def machine_limit(request) -> int:
+    raw = request.query_params.get('limit', DEFAULT_MACHINE_LIMIT)
+    try:
+        limit = int(raw)
+    except (TypeError, ValueError):
+        raise ValidationError({'limit': 'Limit musi być liczbą.'})
+    return max(1, min(limit, MAX_MACHINE_LIMIT))
+
+
+class MachineMttrRankingView(WorkshopAnalysisView):
+    """GET /ur/workshop-analysis/machines/mttr/ – maszyny z najdłuższym średnim czasem naprawy."""
+
+    def build(self, qs, request):
+        rows = (machine_stats(qs)
+                .filter(mttr__isnull=False)
+                .order_by('-mttr', 'machine__name')[:machine_limit(request)])
+        return {'items': [serialize_machine_row(row) for row in rows]}
+
+
+class MachineDowntimeRankingView(WorkshopAnalysisView):
+    """GET /ur/workshop-analysis/machines/downtime/ – maszyny z największym łącznym przestojem."""
+
+    def build(self, qs, request):
+        rows = machine_stats(qs).order_by('-downtime', 'machine__name')[:machine_limit(request)]
+        return {'items': [serialize_machine_row(row) for row in rows]}

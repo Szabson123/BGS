@@ -72,3 +72,16 @@ class CanManagePriorityWindows(permissions.BasePermission):
 
     def has_permission(self, request, view):
         return can_manage_priority_windows(request.user)
+
+
+WORKSHOP_ANALYSIS_GROUPS = ['ur_admin', 'ur_owner']
+
+
+class CanViewWorkshopAnalysis(permissions.BasePermission):
+    """Analiza Warsztatu – właściciel warsztatu i administrator (jak canViewWorkshopAnalysis na froncie)."""
+
+    def has_permission(self, request, view):
+        user = request.user
+        if not user or not user.is_authenticated:
+            return False
+        return user.is_superuser or user.groups.filter(name__in=WORKSHOP_ANALYSIS_GROUPS).exists()
