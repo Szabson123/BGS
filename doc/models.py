@@ -92,7 +92,8 @@ class Document(BaseModel):
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='doc_documents')
     # Pochodzenie ze starej bazy (dbo.Documentation) – do dopasowania przerobionych plików (import_legacy_docs)
     legacy_id = models.IntegerField(null=True, blank=True, unique=True)
-    legacy_path = models.CharField(max_length=255, blank=True)
+    # db_default – INSERT bez tej kolumny (np. proces sprzed migracji) nie łamie NOT NULL
+    legacy_path = models.CharField(max_length=255, blank=True, default='', db_default='')
 
     class Meta:
         ordering = ['-created_at']
