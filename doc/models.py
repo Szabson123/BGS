@@ -90,6 +90,9 @@ class Document(BaseModel):
     factory = models.ForeignKey(Factory, on_delete=models.PROTECT, related_name='documents')
     department = models.ForeignKey(Department, on_delete=models.PROTECT, related_name='documents')
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='doc_documents')
+    # Pochodzenie ze starej bazy (dbo.Documentation) – do dopasowania przerobionych plików (import_legacy_docs)
+    legacy_id = models.IntegerField(null=True, blank=True, unique=True)
+    legacy_path = models.CharField(max_length=255, blank=True)
 
     class Meta:
         ordering = ['-created_at']

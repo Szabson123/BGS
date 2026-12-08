@@ -31,8 +31,8 @@ class DocumentVersionInline(admin.TabularInline):
 
 @admin.register(Document)
 class DocumentAdmin(admin.ModelAdmin):
-    list_display = ['title', 'phase', 'factory', 'department', 'created_by', 'created_at']
-    search_fields = ['title']
+    list_display = ['title', 'phase', 'factory', 'department', 'created_by', 'created_at', 'legacy_id']
+    search_fields = ['title', 'legacy_path']
     inlines = [DocumentVersionInline]
 
 

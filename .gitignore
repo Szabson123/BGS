@@ -11,3 +11,8 @@ __pycache__/
 /do-not
 # Wgrane pliki (instrukcje, PDF z konwertera) – nie trafiają do repo
 media/
+
+# Dane migracji ze starej bazy DOC (pliki, dump, mapa userów) – nie trafiają do repo
+/doc/legacy/*
+!/doc/legacy/export_documentation.sql
+/legacy_docs_map.csv
