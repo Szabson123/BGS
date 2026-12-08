@@ -7,7 +7,7 @@ from .cycle_guard_views import (CycleStationViewSet, AgentHealthView, AgentConfi
 from .priority_window_views import MachinePriorityWindowViewSet
 from .notifier_views import NotifierFeedView, WorkshopNotifierRegenerateView, WorkshopNotifierView
 from .workshop_analysis_views import (FailureCategoriesView, DurationBucketsView, MachineMttrRankingView,
-                                      MachineDowntimeRankingView)
+                                      MachineDowntimeRankingView, MachineMtbfRankingView, MachineMatrixView)
 
 router = DefaultRouter()
 
@@ -48,6 +48,8 @@ urlpatterns = [
     path('workshop-analysis/machines/mttr/', MachineMttrRankingView.as_view(), name='workshop-analysis-machines-mttr'),
     path('workshop-analysis/machines/downtime/', MachineDowntimeRankingView.as_view(),
          name='workshop-analysis-machines-downtime'),
+    path('workshop-analysis/machines/mtbf/', MachineMtbfRankingView.as_view(), name='workshop-analysis-machines-mtbf'),
+    path('workshop-analysis/machines/matrix/', MachineMatrixView.as_view(), name='workshop-analysis-machines-matrix'),
 
     path('', include(router.urls)),
     path('create/breakdown/', BreakdownCreateView.as_view(), name='craete-break-down'),

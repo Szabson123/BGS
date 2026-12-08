@@ -146,3 +146,44 @@ class ParsePeriodTests(TestCase):
     def test_missing_second_date_is_rejected(self):
         with self.assertRaises(ValidationError):
             parse_period({'date_from': '2026-10-01'})
+
+
+class MachineReliabilityTests(WorkshopAnalysisTestBase):
+    """MTBF przy pracy 24/7: (okres − przestój scalony i przycięty do okresu) / liczba awarii w okresie."""
+
+    def items_by_machine(self, path='machines/matrix', query='?range=24h'):
+        data = self.get(path, query).json()
+        return data, {i['machine_id']: i for i in data['items']}
+
+    def test_overlapping_breakdowns_are_merged(self):
+        data, items = self.items_by_machine()
+        self.assertEqual(data['period_hours'], 24.0)
+        self.assertEqual(set(items), {self.robot.id, self.feeder.id})  # bez obcego warsztatu
+
+        robot = items[self.robot.id]
+        # 2 h + otwarta ok. 5 h; awaria 10-minutowa leży w środku otwartej, więc nie dokłada przestoju
+        self.assertAlmostEqual(robot['downtime_hours'], 7.0, delta=0.1)
+        self.assertAlmostEqual(robot['mtbf_hours'], 5.7, delta=0.1)  # 17 h / 3 awarie
+        self.assertEqual(robot['mttr_minutes'], 65.0)
+        self.assertEqual(robot['breakdown_count'], 3)
+        self.assertEqual(robot['open_count'], 1)
+
+        self.assertEqual(items[self.feeder.id]['mtbf_hours'], 23.5)
+
+    def test_breakdown_started_before_period_reduces_uptime_but_is_not_counted(self):
+        self.breakdown(self.feeder, timedelta(hours=26), timedelta(hours=4))  # 2 h z niej przypada na okres
+        _, items = self.items_by_machine()
+        feeder = items[self.feeder.id]
+        self.assertEqual(feeder['breakdown_count'], 1)
+        self.assertEqual(feeder['downtime_hours'], 2.5)
+        self.assertEqual(feeder['mtbf_hours'], 21.5)
+
+    def test_machine_without_failures_in_period_is_skipped(self):
+        idle = Machine.objects.create(name='Bez awarii w okresie', workshop=self.workshop)
+        self.breakdown(idle, timedelta(hours=30), timedelta(hours=8))  # trwa do 22 h temu, ale zgłoszona przed okresem
+        _, items = self.items_by_machine()
+        self.assertNotIn(idle.id, items)
+
+    def test_mtbf_ranking_shortest_first(self):
+        items = self.get('machines/mtbf').json()['items']
+        self.assertEqual([i['machine_id'] for i in items], [self.robot.id, self.feeder.id])

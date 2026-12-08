@@ -71,22 +71,28 @@ def parse_period(params, now: datetime | None = None) -> AnalysisPeriod:
     return AnalysisPeriod(start=now - RANGE_DELTAS[range_key], end=now, now=now)
 
 
-def analysis_breakdowns(workshop, period: AnalysisPeriod):
-    """Awarie warsztatu zgłoszone w okresie, z adnotacjami ended_at i duration.
-
-    Bez warsztatu zwraca pusty zbiór, ale z tymi samymi adnotacjami – agregacje dalej działają."""
+def _with_repair_times(qs, period: AnalysisPeriod):
+    """Dokleja ended_at (pierwsze ED) i duration (do ED, a dla otwartych do chwili zapytania)."""
     ended_at = (BreakdownMove.objects
                 .filter(breakdown=OuterRef('pk'), status=BreakdownMove.Status.ENDED)
                 .order_by('created_at')
                 .values('created_at')[:1])
+    return (qs
+            .annotate(ended_at=Subquery(ended_at, output_field=DateTimeField()))
+            .annotate(duration=ExpressionWrapper(
+                Coalesce(F('ended_at'), Value(period.now, output_field=DateTimeField())) - F('created_at'),
+                output_field=DurationField(),
+            )))
 
-    qs = (Breakdown.objects
-          .filter(machine__workshop=workshop, created_at__gte=period.start, created_at__lt=period.end)
-          .annotate(ended_at=Subquery(ended_at, output_field=DateTimeField()))
-          .annotate(duration=ExpressionWrapper(
-              Coalesce(F('ended_at'), Value(period.now, output_field=DateTimeField())) - F('created_at'),
-              output_field=DurationField(),
-          )))
+
+def analysis_breakdowns(workshop, period: AnalysisPeriod):
+    """Awarie warsztatu zgłoszone w okresie, z adnotacjami ended_at i duration.
+
+    Bez warsztatu zwraca pusty zbiór, ale z tymi samymi adnotacjami – agregacje dalej działają."""
+    qs = _with_repair_times(
+        Breakdown.objects.filter(machine__workshop=workshop, created_at__gte=period.start, created_at__lt=period.end),
+        period,
+    )
     return qs if workshop is not None else qs.none()
 
 
@@ -180,3 +186,76 @@ def serialize_machine_row(row):
         'downtime_minutes': round(minutes(row['downtime'])),
         'downtime_hours': hours(row['downtime']),
     }
+
+
+def _merged_seconds(intervals) -> float:
+    """Suma długości przedziałów po scaleniu nakładających się (dwie awarie naraz to jeden postój)."""
+    total, current_start, current_end = 0.0, None, None
+    for start, end in sorted(intervals):
+        if current_end is None or start > current_end:
+            if current_end is not None:
+                total += (current_end - current_start).total_seconds()
+            current_start, current_end = start, end
+        else:
+            current_end = max(current_end, end)
+    if current_end is not None:
+        total += (current_end - current_start).total_seconds()
+    return total
+
+
+def machine_reliability(workshop, period: AnalysisPeriod):
+    """MTBF i MTTR per maszyna przy pracy 24/7 (czas kalendarzowy).
+
+    MTBF = (długość okresu − przestój maszyny w okresie) / liczba awarii zgłoszonych w okresie.
+    Przestój jest przycinany do okresu (awaria sprzed okresu, trwająca w nim, też zabiera czas pracy)
+    i scalany, gdy awarie na jednej maszynie się nakładają. Maszyny bez awarii w okresie są pomijane –
+    ich MTBF jest nieokreślony (dłuższy niż cały okres).
+    MTTR = średnio od zgłoszenia do ED, tylko z awarii zgłoszonych w okresie i zakończonych.
+    """
+    if workshop is None:
+        return []
+
+    rows = (_with_repair_times(Breakdown.objects.filter(machine__workshop=workshop, created_at__lt=period.end), period)
+            .filter(Q(ended_at__isnull=True) | Q(ended_at__gt=period.start))
+            .values('machine_id', 'machine__name', 'machine__alias', 'machine__line__name', 'created_at', 'ended_at'))
+
+    machines = {}
+    for row in rows:
+        m = machines.setdefault(row['machine_id'], {
+            'row': row, 'intervals': [], 'failures': 0, 'open': 0, 'repair_seconds': [],
+        })
+        end = row['ended_at'] or period.now
+        m['intervals'].append((max(row['created_at'], period.start), min(end, period.end)))
+        if row['created_at'] >= period.start:
+            m['failures'] += 1
+            if row['ended_at'] is None:
+                m['open'] += 1
+            else:
+                m['repair_seconds'].append((row['ended_at'] - row['created_at']).total_seconds())
+
+    period_seconds = (period.end - period.start).total_seconds()
+    items = []
+    for machine_id, m in machines.items():
+        if not m['failures']:
+            continue
+        downtime = min(_merged_seconds(m['intervals']), period_seconds)
+        uptime = period_seconds - downtime
+        repairs = m['repair_seconds']
+        row = m['row']
+        items.append({
+            'machine_id': machine_id,
+            'name': row['machine__name'],
+            'alias': row['machine__alias'],
+            'line': row['machine__line__name'],
+            'breakdown_count': m['failures'],
+            'open_count': m['open'],
+            'mtbf_hours': round(uptime / m['failures'] / 3600, 1),
+            'mttr_minutes': round(sum(repairs) / len(repairs) / 60, 1) if repairs else None,
+            'uptime_hours': round(uptime / 3600, 1),
+            'downtime_hours': round(downtime / 3600, 1),
+        })
+    return items
+
+
+def period_hours(period: AnalysisPeriod) -> float:
+    return round((period.end - period.start).total_seconds() / 3600, 1)

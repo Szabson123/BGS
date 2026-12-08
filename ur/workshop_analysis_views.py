@@ -5,8 +5,8 @@ from rest_framework.views import APIView
 
 from .mixins import CurrentWorkshopMixin
 from .permissions import CanViewWorkshopAnalysis
-from .workshop_analysis import (analysis_breakdowns, category_pareto, duration_buckets, machine_stats, parse_period,
-                                serialize_machine_row)
+from .workshop_analysis import (analysis_breakdowns, category_pareto, duration_buckets, machine_reliability,
+                                machine_stats, parse_period, period_hours, serialize_machine_row)
 
 DEFAULT_MACHINE_LIMIT = 10
 MAX_MACHINE_LIMIT = 50
@@ -68,3 +68,37 @@ class MachineDowntimeRankingView(WorkshopAnalysisView):
     def build(self, qs, request):
         rows = machine_stats(qs).order_by('-downtime', 'machine__name')[:machine_limit(request)]
         return {'items': [serialize_machine_row(row) for row in rows]}
+
+
+class MachineReliabilityView(CurrentWorkshopMixin, APIView):
+    """Baza dla MTBF: liczy na przestoju przyciętym do okresu, więc nie używa analysis_breakdowns."""
+    permission_classes = [IsAuthenticated, CanViewWorkshopAnalysis]
+
+    def select(self, items, request):
+        raise NotImplementedError
+
+    def get(self, request):
+        period = parse_period(request.query_params)
+        items = machine_reliability(self.get_workshop(), period)
+        return Response({
+            'date_from': period.start,
+            'date_to': period.end,
+            'period_hours': period_hours(period),
+            'items': self.select(items, request),
+        })
+
+
+class MachineMtbfRankingView(MachineReliabilityView):
+    """GET /ur/workshop-analysis/machines/mtbf/ – maszyny psujące się najczęściej (najkrótszy MTBF)."""
+
+    def select(self, items, request):
+        items.sort(key=lambda i: (i['mtbf_hours'], i['name']))
+        return items[:machine_limit(request)]
+
+
+class MachineMatrixView(MachineReliabilityView):
+    """GET /ur/workshop-analysis/machines/matrix/ – matryca MTBF × MTTR, wszystkie maszyny z awariami w okresie."""
+
+    def select(self, items, request):
+        items.sort(key=lambda i: i['name'])
+        return items
