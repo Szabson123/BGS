@@ -127,18 +127,21 @@ SPECTACULAR_SETTINGS = {
 }
 
 
-# --- BGS::DOC – konwersja arkuszy do PDF (mikroserwis BGS-converter) ---
-# Pusty URL = konwersja wyłączona (wersja dostaje status błędu z informacją o braku konfiguracji)
+EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
+EMAIL_HOST = os.getenv('EMAIL_HOST', '')
+EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
+EMAIL_HOST_USER = os.getenv('EMAIL_HOST_USER', '')
+EMAIL_HOST_PASSWORD = os.getenv('EMAIL_HOST_PASSWORD', '')
+EMAIL_USE_TLS = os.getenv('EMAIL_USE_TLS', '').lower() in ('1', 'true', 'yes')
+EMAIL_TIMEOUT = 15
+DEFAULT_FROM_EMAIL = os.getenv('DEFAULT_FROM_EMAIL', 'BGS <bgs@bitron.pl>')
+BGS_APP_URL = os.getenv('BGS_APP_URL', '').rstrip('/')
+
+
 DOC_CONVERTER_URL = os.getenv('DOC_CONVERTER_URL', '').rstrip('/')
 DOC_CONVERTER_API_KEY = os.getenv('DOC_CONVERTER_API_KEY', '')
-# Adres Django widziany z konwertera – tam wraca wynik
 DOC_CONVERTER_CALLBACK_BASE = os.getenv('DOC_CONVERTER_CALLBACK_BASE', 'http://127.0.0.1:8000').rstrip('/')
-# Po tylu minutach zlecenie „w toku” uznajemy za zgubione i można je ponowić
 DOC_CONVERTER_STALE_MINUTES = int(os.getenv('DOC_CONVERTER_STALE_MINUTES', '15'))
-
-# --- UR::Cycle Guard – stanowisko uznajemy za offline, gdy master nie raportował przez tyle sekund ---
 CYCLE_GUARD_OFFLINE_SECONDS = int(os.getenv('CYCLE_GUARD_OFFLINE_SECONDS', '30'))
-# Inny komputer z tym samym kluczem w tym oknie = klucz działa na dwóch komputerach naraz (a nie wymiana komputera)
 CYCLE_GUARD_KEY_CONFLICT_SECONDS = int(os.getenv('CYCLE_GUARD_KEY_CONFLICT_SECONDS', '120'))
-# Klucz serwisu BGS-ur-eclipse-sync (NumQA z Eclipse zeruje liczniki kanałów); pusty = endpointy wyłączone
 CYCLE_GUARD_ECLIPSE_API_KEY = os.getenv('CYCLE_GUARD_ECLIPSE_API_KEY', '')

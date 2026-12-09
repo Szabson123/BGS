@@ -10,6 +10,7 @@ import httpx
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core import mail
 from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
@@ -1115,3 +1116,90 @@ class DocStampTests(APITestCase):
         self.assertEqual(body['status'], 'pending')
         self.assertIsNone(body['current'])
 
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA, EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend',
+                   BGS_APP_URL='http://bgs.test', DEFAULT_FROM_EMAIL='BGS <noreply@bgs.test>')
+class DocMailTests(APITestCase):
+    """Maile „do akceptacji” – przy tych samych zdarzeniach co powiadomienia ASSIGNED / TO_ASSIGN / TO_DECIDE."""
+    setUp_base = DocApiTests.setUp
+    upload = DocApiTests.upload
+    create_document = DocApiTests.create_document
+    decide = DocApiTests.decide
+
+    def setUp(self):
+        self.setUp_base()
+        for user in (self.author, self.quality, self.quality_member, self.bhp):
+            User.objects.filter(pk=user.pk).update(email=f'{user.username}@bgs.test', first_name=user.username.title())
+        # Wysyłka w tle – w testach od razu, w tym samym wątku
+        patcher = mock.patch('BGS.mailing.start_background', lambda target, *args: target(*args))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_and_commit(self, action):
+        with self.captureOnCommitCallbacks(execute=True):
+            return action()
+
+    def test_mail_to_assigned_person_when_document_is_sent(self):
+        response = self.run_and_commit(self.create_document)
+        self.assertEqual(response.status_code, 201, response.content)
+        number = response.json()['number']
+
+        self.assertEqual(len(mail.outbox), 1)
+        message = mail.outbox[0]
+        self.assertEqual(message.bcc, ['quality@bgs.test'])
+        self.assertEqual(message.to, [])
+        self.assertEqual(message.from_email, 'BGS <noreply@bgs.test>')
+        self.assertIn(number, message.subject)
+        self.assertIn('czeka na Twoją akceptację (Quality)', message.subject)
+        self.assertIn('Kebaby / Nakładanie kebaba / Wydanie dla klienta', message.body)
+        self.assertIn('Opis zmiany: Pierwsza wersja', message.body)
+        self.assertIn('http://bgs.test/doc/approvals', message.body)
+
+    def test_next_step_mails_section_members_but_not_the_actor(self):
+        document = self.run_and_commit(self.create_document).json()
+        mail.outbox.clear()
+        quality_step = document['versions'][0]['approval_steps'][0]
+
+        # BHP nie ma managera – mail do wszystkich członków sekcji
+        self.run_and_commit(lambda: self.decide(self.quality, quality_step['id']))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].bcc, ['bhp@bgs.test'])
+        self.assertIn('czeka na akceptację sekcji BHP', mail.outbox[0].subject)
+
+    def test_no_mail_when_version_is_approved_or_rejected(self):
+        document = self.run_and_commit(lambda: self.create_document(path=('doc_quality',))).json()
+        mail.outbox.clear()
+        step = document['versions'][0]['approval_steps'][0]
+        self.run_and_commit(lambda: self.decide(self.quality, step['id']))
+        self.assertEqual(mail.outbox, [])
+
+    def test_manager_gets_mail_to_assign_when_step_has_no_person(self):
+        from .notifications import notify_active_steps
+        document = self.run_and_commit(lambda: self.create_document(path=('doc_quality',))).json()
+        mail.outbox.clear()
+        version = DocumentVersion.objects.get(pk=document['versions'][0]['id'])
+        version.approval_steps.update(assigned_to=None)
+
+        self.run_and_commit(lambda: notify_active_steps(version, actor=self.author))
+        self.assertEqual(len(mail.outbox), 1)
+        self.assertEqual(mail.outbox[0].bcc, ['quality@bgs.test'])  # manager sekcji Quality
+        self.assertIn('wskaż osobę do akceptacji (Quality)', mail.outbox[0].subject)
+
+    def test_user_without_email_is_skipped(self):
+        User.objects.filter(pk=self.quality.pk).update(email='')
+        self.run_and_commit(self.create_document)
+        self.assertEqual(mail.outbox, [])
+
+    @override_settings(EMAIL_BACKEND='django.core.mail.backends.smtp.EmailBackend', EMAIL_HOST='')
+    def test_no_mail_when_smtp_not_configured(self):
+        with mock.patch('BGS.mailing.EmailMultiAlternatives') as message:
+            response = self.run_and_commit(self.create_document)
+        self.assertEqual(response.status_code, 201)
+        message.assert_not_called()
+
+    def test_smtp_error_does_not_break_request(self):
+        with mock.patch('BGS.mailing.EmailMultiAlternatives.send', side_effect=OSError('smtp down')), \
+                self.assertLogs('BGS.mailing', level='ERROR'):
+            response = self.run_and_commit(self.create_document)
+        self.assertEqual(response.status_code, 201)

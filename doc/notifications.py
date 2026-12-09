@@ -1,15 +1,7 @@
-"""
-Powiadomienia modułu DOC – tworzone w tej samej transakcji co zdarzenie, które je wywołało.
-
-- krok staje się aktywny: wskazana osoba (ASSIGNED); w sekcji z managerem bez wskazanej osoby – managerowie
-  (TO_ASSIGN); w sekcji bez managera – jej członkowie (TO_DECIDE)
-- zmiana osoby (manager / przekierowanie / twórca) przy aktywnym kroku: nowa osoba (ASSIGNED)
-- wersja zatwierdzona / odrzucona: dodający wersję (APPROVED / REJECTED)
-- zastępstwo: krok przepisany na zastępcę (ASSIGNED, z dopiskiem „w zastępstwie”), po końcu – z powrotem
-Wykonawca zdarzenia nie dostaje powiadomienia o własnej akcji.
-"""
 from django.contrib.auth import get_user_model
 from django.utils import timezone
+
+from BGS.mailing import app_url, send_mail_async
 
 from .models import Notification, ApprovalStep
 from .roles import DOC_SECTIONS, is_managed, section_managers
@@ -23,13 +15,44 @@ def _label(version) -> str:
     return f"{document.number} · {document.title} · v{version.version_number}"
 
 
+MAIL_KINDS = {Kind.ASSIGNED, Kind.TO_ASSIGN, Kind.TO_DECIDE}
+
+
 def _create(recipients, kind, message, version, step=None, actor=None):
+    recipients = [user for user in recipients if not actor or user.pk != actor.pk]
     Notification.objects.bulk_create([
         Notification(recipient=user, kind=kind, message=message[:500], document=version.document,
                      version=version, step=step, actor=actor)
         for user in recipients
-        if not actor or user.pk != actor.pk
     ])
+    if kind in MAIL_KINDS:
+        _mail(recipients, message, version)
+
+
+def _mail(recipients, message, version) -> None:
+    document = version.document
+    phase = document.phase
+    lines = [
+        message,
+        '',
+        f"Dokument: {document.number} · {document.title}",
+        f"Miejsce: {phase.operation.family.name} / {phase.operation.name} / {phase.name}",
+        f"Wersja: v{version.version_number} – dodał(a) {_person(version.uploaded_by)}",
+    ]
+    if version.change_type_id:
+        lines.append(f"Typ zmiany: {version.change_type.name}")
+    if version.change_description.strip():
+        lines.append(f"Opis zmiany: {version.change_description.strip()}")
+    link = app_url('/doc/approvals')
+    if link:
+        lines += ['', f"Otwórz akceptacje: {link}"]
+    lines += ['', '—', 'Wiadomość wysłana automatycznie z BGS::DOC – nie odpowiadaj na nią.']
+    send_mail_async([user.email for user in recipients if user.is_active],
+                    f"BGS::DOC – {message}", "\n".join(lines))
+
+
+def _person(user) -> str:
+    return (f"{user.first_name} {user.last_name}".strip() or user.username) if user else ''
 
 
 def notify_active_steps(version, actor=None) -> None:
@@ -49,8 +72,6 @@ def notify_active_steps(version, actor=None) -> None:
 
 
 def notify_assigned(step: ApprovalStep, actor, previous=None, note: str = '') -> None:
-    """Nowa osoba przy aktywnym kroku. „Do przypisania” u managerów i powiadomienie poprzedniej osoby tracą ważność."""
-    # „Do przypisania” (managerowie) i „czeka na sekcję” (BHP) – krok ma już konkretną osobę
     mark_step_read(step, kinds=[Kind.TO_ASSIGN, Kind.TO_DECIDE])
     if previous:
         # Poprzednia osoba i jej zastępcy – krok już nie jest dla nich
