@@ -1,7 +1,7 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from user.modules import get_user_modules
-from .roles import is_doc_admin, can_add_documents, is_external
+from .roles import is_doc_admin, can_add_documents, can_browse_documents, is_external
 
 
 def external_allowed(request, view) -> bool:
@@ -26,6 +26,12 @@ class IsDocAdminOrReadOnly(BasePermission):
         if request.method in SAFE_METHODS:
             return 'DOC' in get_user_modules(request.user) and external_allowed(request, view)
         return is_doc_admin(request.user)
+
+
+class CanBrowseDocuments(BasePermission):
+    """Lista i szczegóły instrukcji: dodający, administratorzy i akceptujący (ci – tylko zaakceptowane przez siebie)."""
+    def has_permission(self, request, view):
+        return can_browse_documents(request.user)
 
 
 class CanAddDocuments(BasePermission):

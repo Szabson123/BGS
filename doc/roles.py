@@ -113,6 +113,13 @@ def can_add_documents(user) -> bool:
     return user.is_superuser or bool(user_doc_groups(user) & {ROLE_ADMIN, ROLE_AUTHOR})
 
 
+def can_browse_documents(user) -> bool:
+    """Zakładka „Instrukcje”: dodający i administratorzy – wszystkie; akceptujący – te, które zaakceptowali."""
+    if can_add_documents(user):
+        return True
+    return bool(user and user.is_authenticated and not is_external(user) and user_sections(user))
+
+
 def set_user_doc_groups(user, group_names: set[str]) -> None:
     """Ustawia grupy DOC użytkownika, nie ruszając grup innych modułów (ur_* itd.)."""
     unknown = group_names - set(ALL_DOC_GROUPS)

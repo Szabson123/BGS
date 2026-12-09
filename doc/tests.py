@@ -1313,3 +1313,43 @@ class DocExternalTests(APITestCase):
         self.assertEqual((response.json()['roles'], response.json()['sections']), (['doc_external'], []))
         self.assertEqual(self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
                                            {'sections': ['doc_external']}, format='json').status_code, 400)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class DocApproverBrowseTests(APITestCase):
+    """Akceptujący bez roli dodającego: zakładka „Instrukcje” tylko z tym, co sam zaakceptował; bez dodawania."""
+    setUp = DocApiTests.setUp
+    upload = DocApiTests.upload
+    create_document = DocApiTests.create_document
+    add_version = DocApiTests.add_version
+    decide = DocApiTests.decide
+
+    def test_approver_lists_only_documents_he_approved(self):
+        approved = self.create_document().json()
+        self.create_document()  # czeka na Quality – nie zaakceptowany
+        self.decide(self.quality, approved['versions'][0]['approval_steps'][0]['id'])
+
+        self.client.force_authenticate(self.quality)
+        listed = self.client.get('/api/doc/documents/', {'page': 1}).json()
+        self.assertEqual([doc['id'] for doc in listed['results']], [approved['id']])
+        # scope=all niczego nie poszerza
+        listed = self.client.get('/api/doc/documents/', {'page': 1, 'scope': 'all'}).json()
+        self.assertEqual(listed['count'], 1)
+        self.assertEqual(self.client.get(f"/api/doc/documents/{approved['id']}/").status_code, 200)
+
+        # BHP jeszcze nie zdecydował – nic nie widzi
+        self.client.force_authenticate(self.bhp)
+        self.assertEqual(self.client.get('/api/doc/documents/', {'page': 1}).json()['count'], 0)
+        self.assertEqual(self.client.get(f"/api/doc/documents/{approved['id']}/").status_code, 404)
+
+    def test_approver_cannot_add(self):
+        self.assertEqual(self.create_document(user=self.quality).status_code, 403)
+        document = self.create_document().json()
+        self.decide(self.quality, document['versions'][0]['approval_steps'][0]['id'])
+        self.assertEqual(self.add_version(document['id'], None, user=self.quality).status_code, 403)
+
+    def test_operator_and_external_have_no_list(self):
+        external = make_user('firma', 'doc_external')
+        for user in (self.operator, external):
+            self.client.force_authenticate(user)
+            self.assertEqual(self.client.get('/api/doc/documents/').status_code, 403)

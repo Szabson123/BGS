@@ -7,7 +7,7 @@ import string
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import transaction
-from django.db.models import ProtectedError, Prefetch, Q, OuterRef, Subquery, Count, Max
+from django.db.models import ProtectedError, Prefetch, Q, OuterRef, Subquery, Count, Max, Exists
 from django.http import FileResponse, Http404
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -27,7 +27,7 @@ from .models import (
 )
 from . import conversion
 from .notifications import notify_active_steps, notify_assigned, notify_version_finished, mark_step_read
-from .permissions import HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments
+from .permissions import HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments, CanBrowseDocuments
 from .substitutions import (
     away_map, substitution_candidates, resolve_assignee, sync_substitutions, apply_substitution, end_substitution,
 )
@@ -137,14 +137,21 @@ def _int_param(value, default: int) -> int:
 class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin,
                       viewsets.GenericViewSet):
     """
-    Lista instrukcji dodającego / administratora.
+    Lista instrukcji dodającego / administratora; akceptujący (bez roli dodającego) widzi tylko instrukcje,
+    w których sam zaakceptował jakiś krok – zawsze tylko do podglądu.
     ?scope=mine|all – domyślnie dodający widzi swoje, administrator wszystkie; cudze są tylko do podglądu
     (nowe wersje dodaje twórca albo administrator).
     Filtry: ?search=, ?factory=, ?department=, ?status=, ?family=, ?operation=, ?phase=, ?author=,
     ?change_type=, ?date_from=, ?date_to= (ostatnia wersja), ?awaiting_section=, ?assignee= (aktywny krok).
     """
-    permission_classes = [CanAddDocuments]
+    permission_classes = [CanBrowseDocuments]
     parser_classes = [MultiPartParser, FormParser, JSONParser]
+
+    def get_permissions(self):
+        # Dodawanie dokumentów i wersji – tylko dodający i administratorzy
+        if self.action in ('create', 'add_version'):
+            return [CanAddDocuments()]
+        return super().get_permissions()
 
     def get_queryset(self):
         latest = DocumentVersion.objects.filter(document=OuterRef('pk')).order_by('-version_number')
@@ -163,7 +170,13 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
             )
         )
         user = self.request.user
-        if self.action == 'list':
+        if not can_add_documents(user):
+            # Akceptujący: tylko instrukcje, w których sam zatwierdził krok (dowolnej wersji)
+            approved_by_user = ApprovalStep.objects.filter(
+                version__document=OuterRef('pk'), decided_by=user, status=ApprovalStep.Status.APPROVED,
+            )
+            queryset = queryset.filter(Exists(approved_by_user))
+        elif self.action == 'list':
             scope = self.request.query_params.get('scope') or ('all' if is_doc_admin(user) else 'mine')
             if scope != 'all':
                 queryset = queryset.filter(created_by=user)
