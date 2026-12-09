@@ -1,13 +1,18 @@
 from rest_framework.permissions import BasePermission, SAFE_METHODS
 
 from user.modules import get_user_modules
-from .roles import is_doc_admin, can_add_documents
+from .roles import is_doc_admin, can_add_documents, is_external
+
+
+def external_allowed(request, view) -> bool:
+    """Konto firmy zewnętrznej ma dostęp tylko do widoków oznaczonych allow_external (skrzynka akceptacji)."""
+    return not is_external(request.user) or getattr(view, 'allow_external', False)
 
 
 class HasDocAccess(BasePermission):
-    """Dowolna rola/sekcja DOC (lub superuser)."""
+    """Dowolna rola/sekcja DOC (lub superuser); firma zewnętrzna – tylko widoki z allow_external."""
     def has_permission(self, request, view):
-        return 'DOC' in get_user_modules(request.user)
+        return 'DOC' in get_user_modules(request.user) and external_allowed(request, view)
 
 
 class IsDocAdmin(BasePermission):
@@ -19,7 +24,7 @@ class IsDocAdminOrReadOnly(BasePermission):
     """Słowniki: odczyt dla każdego z dostępem do DOC, zmiany tylko administrator."""
     def has_permission(self, request, view):
         if request.method in SAFE_METHODS:
-            return 'DOC' in get_user_modules(request.user)
+            return 'DOC' in get_user_modules(request.user) and external_allowed(request, view)
         return is_doc_admin(request.user)
 
 

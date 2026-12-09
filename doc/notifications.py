@@ -4,7 +4,7 @@ from django.utils import timezone
 from BGS.mailing import app_url, send_mail_async
 
 from .models import Notification, ApprovalStep
-from .roles import DOC_SECTIONS, is_managed, section_managers
+from .roles import DOC_SECTIONS, is_external, is_managed, section_managers
 
 User = get_user_model()
 Kind = Notification.Kind
@@ -32,14 +32,16 @@ def _create(recipients, kind, message, version, step=None, actor=None):
 def _mail(recipients, message, version) -> None:
     document = version.document
     phase = document.phase
+    # Firma zewnętrzna: minimum danych – bez nazwiska autora i typu zmiany
+    external = bool(recipients) and all(is_external(user) for user in recipients)
     lines = [
         message,
         '',
         f"Dokument: {document.number} · {document.title}",
         f"Miejsce: {phase.operation.family.name} / {phase.operation.name} / {phase.name}",
-        f"Wersja: v{version.version_number} – dodał(a) {_person(version.uploaded_by)}",
+        f"Wersja: v{version.version_number}" + ('' if external else f" – dodał(a) {_person(version.uploaded_by)}"),
     ]
-    if version.change_type_id:
+    if version.change_type_id and not external:
         lines.append(f"Typ zmiany: {version.change_type.name}")
     if version.change_description.strip():
         lines.append(f"Opis zmiany: {version.change_description.strip()}")

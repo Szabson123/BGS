@@ -14,7 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from .models import ApprovalStep, DocumentVersion, StepAssignmentLog, Substitution
-from .roles import DOC_SECTIONS, SECTION_MANAGERS
+from .roles import DOC_SECTIONS, ROLE_EXTERNAL, SECTION_MANAGERS
 
 Reason = StepAssignmentLog.Reason
 
@@ -68,8 +68,10 @@ def substitution_candidates(user):
     if not sections:
         return get_user_model().objects.none()
     names = [name for section in sections for name in _section_groups(section)]
+    # Firmy zewnętrzne nie zastępują (ani siebie nawzajem – to mogą być różne firmy)
     return (get_user_model().objects.filter(groups__name__in=names, is_active=True)
-            .exclude(pk=user.pk).distinct().order_by('first_name', 'last_name', 'username'))
+            .exclude(pk=user.pk).exclude(groups__name=ROLE_EXTERNAL)
+            .distinct().order_by('first_name', 'last_name', 'username'))
 
 
 def _pending_steps():

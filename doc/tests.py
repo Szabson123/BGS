@@ -1203,3 +1203,113 @@ class DocMailTests(APITestCase):
                 self.assertLogs('BGS.mailing', level='ERROR'):
             response = self.run_and_commit(self.create_document)
         self.assertEqual(response.status_code, 201)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA, EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class DocExternalTests(APITestCase):
+    """Firma zewnętrzna: krok w ścieżce z wskazaną osobą; widzi tylko „Do akceptacji”, tylko PDF, bez przekazywania."""
+    setUp_base = DocApiTests.setUp
+    upload = DocApiTests.upload
+    create_document = DocApiTests.create_document
+    decide = DocApiTests.decide
+
+    def setUp(self):
+        self.setUp_base()
+        self.external = make_user('firma', 'doc_external')
+        self.other_external = make_user('firma2', 'doc_external')
+        User.objects.filter(pk=self.external.pk).update(email='firma@zewn.test')
+        User.objects.filter(pk=self.author.pk).update(first_name='Jan', last_name='Kowalski')
+        patcher = mock.patch('BGS.mailing.start_background', lambda target, *args: target(*args))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def send_to_external(self):
+        """Dokument Quality → Firma zewnętrzna; Quality zatwierdza, krok czeka na firmę."""
+        response = self.create_document(path=('doc_quality', 'doc_external'),
+                                        assignees={'doc_quality': self.quality.id, 'doc_external': self.external.id})
+        self.assertEqual(response.status_code, 201, response.content)
+        document = response.json()
+        steps = document['versions'][0]['approval_steps']
+        with self.captureOnCommitCallbacks(execute=True):
+            self.assertEqual(self.decide(self.quality, steps[0]['id']).status_code, 200)
+        return document, steps[1]
+
+    def test_external_step_requires_chosen_person(self):
+        response = self.create_document(path=('doc_external',), assignees={})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Firma zewnętrzna', str(response.json()))
+
+    def test_external_sees_only_own_step_with_minimum_data(self):
+        document, step = self.send_to_external()
+        self.client.force_authenticate(self.external)
+        items = self.client.get('/api/doc/approvals/').json()
+        self.assertEqual([item['id'] for item in items], [step['id']])
+        item = items[0]
+        self.assertEqual(item['document']['family'], 'Kebaby')  # miejsce widoczne
+        self.assertIsNone(item['document']['factory'])
+        self.assertIsNone(item['document']['department'])
+        self.assertIsNone(item['version']['file_url'])
+        self.assertIsNone(item['version']['original_filename'])
+        self.assertIsNone(item['version']['uploaded_by_name'])
+        self.assertEqual(item['version']['pdf_url'], f"/api/doc/versions/{item['version']['id']}/file/")
+        self.assertEqual(item['steps'], [])
+        self.assertFalse(item['can_reassign'])
+        self.assertTrue(item['can_decide'])
+
+        # Inna firma nie widzi cudzego kroku
+        self.client.force_authenticate(self.other_external)
+        self.assertEqual(self.client.get('/api/doc/approvals/').json(), [])
+
+    def test_external_can_approve(self):
+        document, step = self.send_to_external()
+        self.assertEqual(self.decide(self.external, step['id']).status_code, 200)
+        self.assertEqual(DocumentVersion.objects.get(pk=document['versions'][0]['id']).status, 'APPROVED')
+
+    def test_external_cannot_forward_or_browse(self):
+        document, step = self.send_to_external()
+        self.client.force_authenticate(self.external)
+        response = self.client.post(f"/api/doc/approval-steps/{step['id']}/assign/",
+                                    {'user': self.other_external.id}, format='json')
+        self.assertEqual(response.status_code, 403)
+        for url in ['/api/doc/documents/', f"/api/doc/documents/{document['id']}/", '/api/doc/families/',
+                    '/api/doc/section-people/?section=doc_external', '/api/doc/substitutions/',
+                    '/api/doc/substitutions/candidates/', '/api/doc/change-types/']:
+            self.assertEqual(self.client.get(url).status_code, 403, url)
+        self.assertEqual(self.client.get('/api/doc/notifications/').status_code, 200)
+
+    def test_external_gets_only_pdf_of_own_version(self):
+        document, step = self.send_to_external()
+        version_id = document['versions'][0]['id']
+        self.client.force_authenticate(self.external)
+        response = self.client.get(f'/api/doc/versions/{version_id}/file/')
+        self.assertEqual(response.status_code, 200)
+        self.assertIn('.pdf', response.headers['Content-Disposition'])
+
+        # Arkusz bez gotowego PDF – oryginału nie dostanie
+        DocumentVersion.objects.filter(pk=version_id).update(original_filename='instrukcja.xlsx')
+        self.assertEqual(self.client.get(f'/api/doc/versions/{version_id}/file/').status_code, 404)
+
+        # Cudza wersja (bez jego kroku) – nawet zatwierdzona
+        other = self.create_document(path=('doc_quality',)).json()['versions'][0]['id']
+        DocumentVersion.objects.filter(pk=other).update(status='APPROVED')
+        self.client.force_authenticate(self.external)
+        self.assertEqual(self.client.get(f'/api/doc/versions/{other}/file/').status_code, 404)
+
+    def test_mail_to_external_has_no_author_name(self):
+        self.send_to_external()
+        external_mail = [m for m in mail.outbox if 'firma@zewn.test' in m.bcc]
+        self.assertEqual(len(external_mail), 1)
+        self.assertIn('Kebaby', external_mail[0].body)
+        self.assertNotIn('Kowalski', external_mail[0].body)
+
+    def test_external_rank_is_exclusive_and_not_a_section_in_admin(self):
+        self.client.force_authenticate(self.admin)
+        response = self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
+                                     {'roles': ['doc_external', 'doc_author']}, format='json')
+        self.assertEqual(response.status_code, 400)
+        response = self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
+                                     {'roles': ['doc_external'], 'sections': []}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual((response.json()['roles'], response.json()['sections']), (['doc_external'], []))
+        self.assertEqual(self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
+                                           {'sections': ['doc_external']}, format='json').status_code, 400)

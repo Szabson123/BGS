@@ -7,6 +7,8 @@ Role i sekcje modułu BGS::DOC (grupy Django z prefiksem doc_, więc dają też 
   (manager może też zdecydować sam). W sekcjach bez managera (BHP) decyduje dowolna osoba z sekcji.
 - W każdej sekcji każdy jej członek może przekazać krok innej osobie z tej samej sekcji
   (w BHP od tej chwili decyduje tylko ta osoba).
+- Firma zewnętrzna (doc_external) to jednocześnie ranga i krok ścieżki: twórca wskazuje konkretną osobę z firmy,
+  a ona widzi wyłącznie „Do akceptacji” – tylko swoje kroki, tylko PDF, bez przekazywania i z minimum danych.
 """
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
@@ -14,19 +16,28 @@ from django.contrib.auth.models import Group
 ROLE_ADMIN = 'doc_admin'
 ROLE_AUTHOR = 'doc_author'
 ROLE_OPERATOR = 'doc_operator'
+ROLE_EXTERNAL = 'doc_external'
 
 DOC_ROLES = {
     ROLE_ADMIN: 'Administrator',
     ROLE_AUTHOR: 'Dodający',
     ROLE_OPERATOR: 'Operator',
+    ROLE_EXTERNAL: 'Firma zewnętrzna',
 }
+
+# Krok ścieżki „Firma zewnętrzna” – ta sama grupa co ranga (członkowie to konta firm zewnętrznych)
+EXTERNAL_SECTION = ROLE_EXTERNAL
 
 DOC_SECTIONS = {
     'doc_quality': 'Quality',
     'doc_bhp': 'BHP',
     'doc_production': 'Production',
     'doc_engineering': 'Engineering',
+    EXTERNAL_SECTION: 'Firma zewnętrzna',
 }
+
+# Sekcje przypisywane w panelu użytkowników (firma zewnętrzna jest tam rangą, nie sekcją)
+INTERNAL_SECTIONS = {key: label for key, label in DOC_SECTIONS.items() if key != EXTERNAL_SECTION}
 
 # Sekcja -> grupa jej managerów (sekcje spoza tej mapy nie mają etapu przypisania)
 SECTION_MANAGERS = {
@@ -52,6 +63,16 @@ def user_doc_groups(user) -> set[str]:
 
 def is_managed(section: str) -> bool:
     return section in SECTION_MANAGERS
+
+
+def is_external(user) -> bool:
+    """Konto firmy zewnętrznej (superuser nigdy nie jest ograniczany)."""
+    return bool(user and user.is_authenticated and not user.is_superuser and ROLE_EXTERNAL in user_doc_groups(user))
+
+
+def requires_assignee(section: str) -> bool:
+    """Sekcje z managerem i firma zewnętrzna – twórca musi wskazać konkretną osobę."""
+    return is_managed(section) or section == EXTERNAL_SECTION
 
 
 def managed_sections(user) -> set[str]:
@@ -97,6 +118,8 @@ def set_user_doc_groups(user, group_names: set[str]) -> None:
     unknown = group_names - set(ALL_DOC_GROUPS)
     if unknown:
         raise ValueError(f"Nieznane grupy DOC: {', '.join(sorted(unknown))}")
+    if ROLE_EXTERNAL in group_names and len(group_names) > 1:
+        raise ValueError('Konto firmy zewnętrznej nie może mieć innych ról, sekcji ani funkcji managera.')
 
     current = set(user.groups.filter(name__startswith='doc_'))
     wanted = {Group.objects.get_or_create(name=name)[0] for name in group_names}

@@ -12,8 +12,8 @@ from .models import (
     StepAssignmentLog,
 )
 from .roles import (
-    DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, is_managed, is_doc_admin, managed_sections, member_sections,
-    section_people, user_sections,
+    DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, INTERNAL_SECTIONS, is_managed, is_doc_admin, is_external, managed_sections,
+    member_sections, requires_assignee, section_people, user_sections,
 )
 from .notifications import notify_active_steps
 from .substitutions import resolve_assignee
@@ -161,6 +161,15 @@ def serialize_steps(version, user=None) -> list[dict]:
         }
         for step in version.approval_steps.all()
     ]
+
+
+def external_pdf_url(version):
+    """PDF dla firmy zewnętrznej: z konwertera, a gdy wgrano PDF – sam plik; inaczej None (PDF w przygotowaniu)."""
+    if version_pdf_url(version):
+        return version_pdf_url(version)
+    if version.original_filename.lower().endswith('.pdf'):
+        return f"/api/doc/versions/{version.id}/file/"
+    return None
 
 
 def version_pdf_url(version):
@@ -354,13 +363,13 @@ class AssigneesField(serializers.Field):
 
 def resolve_assignees(path: list[str], assignees: dict) -> dict:
     """
-    Każda sekcja z managerem w ścieżce musi mieć wybraną aktywną osobę z tej sekcji.
+    Każda sekcja z managerem i firma zewnętrzna w ścieżce muszą mieć wybraną aktywną osobę z tej sekcji.
     W sekcji bez managera (BHP) wybór jest opcjonalny – bez niego akceptuje dowolna osoba z sekcji.
     """
     errors, resolved = [], {}
     for section in path:
         user_id = assignees.get(section)
-        if not user_id and not is_managed(section):
+        if not user_id and not requires_assignee(section):
             continue
         person = section_people(section).filter(pk=user_id).first() if user_id else None
         if not person:
@@ -545,6 +554,8 @@ def can_reassign_step(user, step, version=None) -> bool:
     version = version or step.version
     if step.status != ApprovalStep.Status.PENDING or version.status != DocumentVersion.Status.PENDING:
         return False
+    if is_external(user):
+        return False  # firma zewnętrzna nie przekazuje kroku – może tylko zatwierdzić albo odrzucić
     return (
         step.assigned_to_id == user.id
         or step.section in user_sections(user)
@@ -608,10 +619,6 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
         request = self.context.get('request')
         return request.user if request else None
 
-    def get_substitute_for(self, obj):
-        """Osoba, za którą wskazany rozpatruje krok w zastępstwie (albo None)."""
-        return substitute_for_name(obj)
-
     def get_is_managed(self, obj):
         return is_managed(obj.section)
 
@@ -636,10 +643,13 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
     def get_section_label(self, obj):
         return DOC_SECTIONS.get(obj.section, obj.section)
 
+    def _external(self) -> bool:
+        return is_external(self._user())
+
     def get_document(self, obj):
         document = obj.version.document
         phase = document.phase
-        return {
+        data = {
             'id': document.id,
             'number': document.number,
             'title': document.title,
@@ -650,9 +660,25 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
             'factory': document.factory.name,
             'department': document.department.name,
         }
+        if self._external():
+            # Firma zewnętrzna: tylko czego dotyczy instrukcja – bez fabryki i działu
+            data.update(factory=None, department=None)
+        return data
 
     def get_version(self, obj):
         version = obj.version
+        if self._external():
+            # Tylko PDF (przekonwertowany arkusz albo wgrany PDF) – bez oryginału i nazwisk
+            return {
+                'id': version.id,
+                'version_number': version.version_number,
+                'original_filename': None,
+                'file_url': None,
+                'pdf_url': external_pdf_url(version),
+                'change_description': version.change_description,
+                'uploaded_by_name': None,
+                'created_at': version.created_at,
+            }
         return {
             'id': version.id,
             'version_number': version.version_number,
@@ -665,7 +691,13 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
         }
 
     def get_steps(self, obj):
+        if self._external():
+            return []  # bez nazwisk, komentarzy i historii innych kroków
         return serialize_steps(obj.version, self._user())
+
+    def get_substitute_for(self, obj):
+        """Osoba, za którą wskazany rozpatruje krok w zastępstwie (albo None; firmie zewnętrznej nie pokazujemy)."""
+        return None if self._external() else substitute_for_name(obj)
 
 
 class OperatorDocumentSerializer(serializers.ModelSerializer):
@@ -712,7 +744,7 @@ class DocUserSerializer(serializers.ModelSerializer):
         return sorted(self._doc_groups(obj) & set(DOC_ROLES))
 
     def get_sections(self, obj):
-        return sorted(self._doc_groups(obj) & set(DOC_SECTIONS))
+        return sorted(self._doc_groups(obj) & set(INTERNAL_SECTIONS))
 
     def get_managers(self, obj):
         return sorted(self._doc_groups(obj) & set(DOC_MANAGERS))
@@ -720,7 +752,7 @@ class DocUserSerializer(serializers.ModelSerializer):
 
 class DocUserGroupsSerializer(serializers.Serializer):
     roles = serializers.ListField(child=serializers.ChoiceField(choices=list(DOC_ROLES)), required=False)
-    sections = serializers.ListField(child=serializers.ChoiceField(choices=list(DOC_SECTIONS)), required=False)
+    sections = serializers.ListField(child=serializers.ChoiceField(choices=list(INTERNAL_SECTIONS)), required=False)
     managers = serializers.ListField(child=serializers.ChoiceField(choices=list(DOC_MANAGERS)), required=False)
 
 

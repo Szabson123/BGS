@@ -33,7 +33,7 @@ from .substitutions import (
 )
 from .roles import (
     is_doc_admin, can_add_documents, set_user_doc_groups, user_sections, member_sections, managed_sections,
-    is_managed, section_people, DOC_SECTIONS, SECTION_MANAGERS,
+    is_managed, is_external, section_people, DOC_SECTIONS, EXTERNAL_SECTION, SECTION_MANAGERS,
 )
 from .serializers import (
     FamilySerializer, OperationSerializer, PhaseSerializer, FactorySerializer, DepartmentSerializer,
@@ -297,11 +297,14 @@ class PendingApprovalsView(APIView):
     - sekcje bez managera: kroki sekcji, do której należy.
     """
     permission_classes = [HasDocAccess]
+    allow_external = True  # firma zewnętrzna: skrzynka akceptacji
 
     def get(self, request):
         user = request.user
         managed = managed_sections(user)
-        unmanaged_member = {section for section in member_sections(user) if not is_managed(section)}
+        # Firma zewnętrzna widzi wyłącznie kroki przypisane do niej (nigdy „dowolna osoba z sekcji”)
+        unmanaged_member = {section for section in member_sections(user)
+                            if not is_managed(section) and section != EXTERNAL_SECTION}
         sync_substitutions()  # zastępstwa, które właśnie się zaczęły / skończyły
         # Sekcja bez managera: krok widzą wszyscy z sekcji, dopóki nie zostanie przekazany konkretnej osobie
         visibility = (Q(assigned_to=user) | Q(section__in=managed)
@@ -428,6 +431,7 @@ class ApprovalStepDecisionView(APIView):
     zatwierdzenie ostatniego kroku zatwierdza wersję (operatorzy ją widzą).
     """
     permission_classes = [HasDocAccess]
+    allow_external = True  # firma zewnętrzna: skrzynka akceptacji
     parser_classes = [MultiPartParser, FormParser, JSONParser]
 
     def post(self, request, step_id, decision):
@@ -509,6 +513,7 @@ NOTIFICATIONS_LIMIT = 30
 class NotificationsView(APIView):
     """Ostatnie powiadomienia zalogowanego użytkownika + liczba nieprzeczytanych (front odpytuje cyklicznie)."""
     permission_classes = [HasDocAccess]
+    allow_external = True  # firma zewnętrzna: skrzynka akceptacji
 
     def get(self, request):
         sync_substitutions()
@@ -521,6 +526,7 @@ class NotificationsView(APIView):
 class NotificationReadView(APIView):
     """Oznaczenie jednego (notification_id) albo wszystkich powiadomień jako przeczytanych."""
     permission_classes = [HasDocAccess]
+    allow_external = True  # firma zewnętrzna: skrzynka akceptacji
 
     def post(self, request, notification_id=None):
         unread = Notification.objects.filter(recipient=request.user, read_at__isnull=True)
@@ -563,9 +569,12 @@ class DocumentVersionFileView(APIView):
     oraz osoby z sekcji, które są w ścieżce akceptacji tej wersji.
     """
     permission_classes = [HasDocAccess]
+    allow_external = True  # firma zewnętrzna: skrzynka akceptacji
 
     def get(self, request, version_id):
         version = get_object_or_404(DocumentVersion.objects.select_related('document'), pk=version_id)
+        if is_external(request.user):
+            return _external_pdf_response(request, version)
         if version.status != DocumentVersion.Status.APPROVED and not _can_see_unapproved(request.user, version):
             raise Http404
         # ?variant=pdf – PDF z konwertera (arkusze); bez parametru – oryginalny plik
@@ -580,6 +589,23 @@ class DocumentVersionFileView(APIView):
         except FileNotFoundError:
             raise Http404
         return FileResponse(file, as_attachment=False, filename=filename)
+
+
+def _external_pdf_response(request, version):
+    """Firma zewnętrzna: tylko PDF wersji, w której ma (miała) własny krok – nigdy oryginalny arkusz."""
+    if not version.approval_steps.filter(assigned_to=request.user).exists():
+        raise Http404
+    if version.conversion_status == DocumentVersion.ConversionStatus.DONE and version.pdf_file:
+        source = version.pdf_file
+    elif version.original_filename.lower().endswith('.pdf'):
+        source = version.file
+    else:
+        raise Http404  # arkusz jeszcze bez PDF
+    try:
+        file = source.open('rb')
+    except FileNotFoundError:
+        raise Http404
+    return FileResponse(file, as_attachment=False, filename=f"{version.document.number}_v{version.version_number}.pdf")
 
 
 class ConversionCallbackView(APIView):
@@ -813,9 +839,12 @@ class DocUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Upda
                 is_active=False,
                 is_in_change_password=True,
             )
-            set_user_doc_groups(
-                user, set(data.get('roles', [])) | set(data.get('sections', [])) | set(data.get('managers', []))
-            )
+            groups = set(data.get('roles', [])) | set(data.get('sections', [])) | set(data.get('managers', []))
+            try:
+                set_user_doc_groups(user, groups)
+            except ValueError as exc:
+                transaction.set_rollback(True)
+                return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         user = self.get_queryset().get(pk=user.pk)
         return Response(DocUserSerializer(user).data, status=status.HTTP_201_CREATED)
@@ -830,7 +859,10 @@ class DocUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Upda
         roles = set(data['roles']) if 'roles' in data else set(current['roles'])
         sections = set(data['sections']) if 'sections' in data else set(current['sections'])
         managers = set(data['managers']) if 'managers' in data else set(current['managers'])
-        set_user_doc_groups(user, roles | sections | managers)
+        try:
+            set_user_doc_groups(user, roles | sections | managers)
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=status.HTTP_400_BAD_REQUEST)
 
         user = self.get_queryset().get(pk=user.pk)
         return Response(DocUserSerializer(user).data)
