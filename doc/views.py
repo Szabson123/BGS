@@ -123,6 +123,17 @@ def _steps_prefetch():
     )
 
 
+DOCUMENTS_PAGE_SIZE = 50
+DOCUMENTS_MAX_PAGE_SIZE = 200
+
+
+def _int_param(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.CreateModelMixin,
                       viewsets.GenericViewSet):
     """
@@ -182,22 +193,47 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         return queryset
 
     def list(self, request, *args, **kwargs):
-        documents = list(self.get_queryset())
-        # Filtry po aktywnym kroku najnowszej wersji (kolejność kroków liczy się w Pythonie)
-        section, assignee = request.query_params.get('awaiting_section'), request.query_params.get('assignee')
+        """
+        Bez ?page – cała lista (np. wybór dokumentu przy dodawaniu wersji).
+        Z ?page=N[&page_size=M] – jedna strona: {count, page, page_size, pages, results}; wersje i kroki
+        akceptacji są wtedy wczytywane tylko dla dokumentów z tej strony.
+        """
+        params = request.query_params
+        queryset = self.get_queryset().order_by('-created_at', '-id')
+        section, assignee = params.get('awaiting_section'), params.get('assignee')
         if section or assignee:
-            def matches(document):
-                versions = list(document.versions.all())
-                if not versions or versions[0].status != DocumentVersion.Status.PENDING:
-                    return False
-                active = versions[0].active_steps()
-                return any(
-                    (not section or step.section == section)
-                    and (not assignee or str(step.assigned_to_id) == assignee)
-                    for step in active
-                )
-            documents = [document for document in documents if matches(document)]
-        return Response(DocumentListSerializer(documents, many=True, context={'request': request}).data)
+            queryset = queryset.filter(pk__in=self._awaiting_ids(queryset, section, assignee))
+
+        context = {'request': request}
+        if 'page' not in params:
+            return Response(DocumentListSerializer(queryset, many=True, context=context).data)
+
+        page_size = min(max(_int_param(params.get('page_size'), DOCUMENTS_PAGE_SIZE), 1), DOCUMENTS_MAX_PAGE_SIZE)
+        total = queryset.count()
+        pages = max(1, -(-total // page_size))
+        page = min(max(_int_param(params.get('page'), 1), 1), pages)
+        documents = queryset[(page - 1) * page_size:page * page_size]
+        return Response({
+            'count': total, 'page': page, 'page_size': page_size, 'pages': pages,
+            'results': DocumentListSerializer(documents, many=True, context=context).data,
+        })
+
+    @staticmethod
+    def _awaiting_ids(queryset, section, assignee) -> "list[int]":
+        """Dokumenty, których najnowsza wersja czeka na aktywnym kroku danej sekcji / osoby
+        (kolejność kroków liczy się w Pythonie – sprawdzane są tylko dokumenty z oczekującą wersją)."""
+        candidates = (queryset.filter(latest_status=DocumentVersion.Status.PENDING)
+                      .prefetch_related(None)
+                      .prefetch_related(Prefetch('versions', queryset=DocumentVersion.objects.prefetch_related('approval_steps'))))
+        ids = []
+        for document in candidates:
+            versions = list(document.versions.all())
+            if not versions or versions[0].status != DocumentVersion.Status.PENDING:
+                continue
+            if any((not section or step.section == section) and (not assignee or str(step.assigned_to_id) == assignee)
+                   for step in versions[0].active_steps()):
+                ids.append(document.pk)
+        return ids
 
     def get_serializer_class(self):
         if self.action == 'retrieve':
@@ -743,6 +779,10 @@ class DocUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Upda
 
     def get_queryset(self):
         queryset = User.objects.prefetch_related('groups').order_by('last_name', 'first_name', 'username')
+        # Konta z dostępem do panelu Django (superuser / staff) widzi i edytuje tu tylko superadministrator
+        # (jak w managerze warsztatów) – pozostałym nie pokazują się i nie da się ich zmienić
+        if not self.request.user.is_superuser:
+            queryset = queryset.exclude(Q(is_superuser=True) | Q(is_staff=True))
         params = self.request.query_params
         search = params.get('search', '').strip()
         if search:

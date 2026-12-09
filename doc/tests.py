@@ -292,6 +292,24 @@ class DocApiTests(APITestCase):
         authors = self.client.get('/api/doc/documents/authors/').json()
         self.assertEqual([a['id'] for a in authors], [self.author.id])
 
+    def test_document_list_pagination(self):
+        created = [self.create_document().json()['id'] for _ in range(5)]
+        self.client.force_authenticate(self.admin)
+
+        first = self.client.get('/api/doc/documents/?page=1&page_size=2').json()
+        self.assertEqual((first['count'], first['page'], first['page_size'], first['pages']), (5, 1, 2, 3))
+        self.assertEqual([d['id'] for d in first['results']], created[::-1][:2])  # najnowsze najpierw
+        last = self.client.get('/api/doc/documents/?page=3&page_size=2').json()
+        self.assertEqual([d['id'] for d in last['results']], [created[0]])
+        # Strona poza zakresem -> ostatnia; nieprawidłowe wartości -> domyślne
+        self.assertEqual(self.client.get('/api/doc/documents/?page=99&page_size=2').json()['page'], 3)
+        self.assertEqual(self.client.get('/api/doc/documents/?page=x&page_size=y').json()['page_size'], 50)
+        # Filtry działają razem ze stronicowaniem
+        awaiting = self.client.get('/api/doc/documents/?page=1&page_size=2&awaiting_section=doc_quality').json()
+        self.assertEqual(awaiting['count'], 5)
+        # Bez ?page – cała lista jak dotąd
+        self.assertEqual(len(self.client.get('/api/doc/documents/').json()), 5)
+
     def test_operator_cannot_add_documents(self):
         self.assertEqual(self.create_document(self.operator).status_code, 403)
 
@@ -481,6 +499,22 @@ class DocApiTests(APITestCase):
 
         self.client.force_authenticate(self.author)
         self.assertEqual(self.client.get('/api/doc/admin/users/').status_code, 403)
+
+    def test_superusers_visible_only_to_superusers(self):
+        root = User.objects.create_superuser(username='root', password='x', email='root@example.com')
+        staff = make_user('staff', 'doc_quality')
+        User.objects.filter(pk=staff.pk).update(is_staff=True)
+
+        def usernames():
+            return {u['username'] for u in self.client.get('/api/doc/admin/users/').json()}
+
+        self.client.force_authenticate(self.admin)
+        self.assertFalse({'root', 'staff'} & usernames())
+        self.assertEqual(self.client.patch(f'/api/doc/admin/users/{root.id}/', {'roles': ['doc_operator']},
+                                           format='json').status_code, 404)
+
+        self.client.force_authenticate(root)
+        self.assertLessEqual({'root', 'staff', self.admin.username}, usernames())
 
 
     def assign(self, user, step_id, assignee, comment=''):
