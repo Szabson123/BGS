@@ -170,6 +170,8 @@ class DocumentVersion(BaseModel):
     conversion_job_id = models.CharField(max_length=64, blank=True)
     conversion_requested_at = models.DateTimeField(null=True, blank=True)
     pdf_file = models.FileField(upload_to=document_version_pdf_upload_to, blank=True)
+    # Kiedy PDF dostał stopkę z zatwierdzeniami (po akceptacji wszystkich sekcji); null = PDF bez stopki
+    approvals_stamped_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ['-version_number']

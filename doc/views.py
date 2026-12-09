@@ -452,6 +452,8 @@ class ApprovalStepDecisionView(APIView):
                 version.decided_at = now
                 version.decision_comment = comment
                 version.save(update_fields=['status', 'decided_by', 'decided_at', 'decision_comment', 'updated_at'])
+                # PDF gotowy -> stopka z zatwierdzeniami; jeśli konwersja jeszcze trwa, dołoży ją callback
+                conversion.request_approval_footer(version)
 
             mark_step_read(step)
             if version_finished:
@@ -569,10 +571,14 @@ class ConversionCallbackView(APIView):
                 version.pdf_file.save(f"{os.path.splitext(version.original_filename)[0]}.pdf", pdf, save=False)
                 version.conversion_status = Status.DONE
                 version.conversion_error = ''
+                version.approvals_stamped_at = None  # nowy PDF jest bez stopki
             else:
                 version.conversion_status = Status.FAILED
                 version.conversion_error = (request.data.get('error') or 'Konwerter nie zwrócił pliku PDF.')[:2000]
-            version.save(update_fields=['pdf_file', 'conversion_status', 'conversion_error', 'updated_at'])
+            version.save(update_fields=['pdf_file', 'conversion_status', 'conversion_error',
+                                        'approvals_stamped_at', 'updated_at'])
+            # Wersję zatwierdzono, zanim PDF był gotowy – stopka z zatwierdzeniami teraz
+            conversion.request_approval_footer(version)
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

@@ -1,3 +1,4 @@
+import io
 import json
 import shutil
 import tempfile
@@ -9,6 +10,7 @@ import httpx
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.test import APITestCase
@@ -929,6 +931,86 @@ class DocConversionTests(APITestCase):
         with mock.patch('doc.conversion.httpx.post', mock.Mock(return_value=httpx.Response(202))), \
                 self.captureOnCommitCallbacks(execute=True):
             self.assertEqual(self.client.post(url).status_code, 202)
+
+
+    # --- Stopka z zatwierdzeniami ---
+
+    def approve(self, version, footer_response=None):
+        """Zatwierdza jedyny krok (Quality); zwraca mock httpx.post użyty do wysłania PDF po stopkę."""
+        step = version.approval_steps.get()
+        post = mock.Mock(return_value=footer_response or httpx.Response(200, content=b'%PDF-1.4 ze stopka'))
+        self.client.force_authenticate(self.quality)
+        with mock.patch('doc.conversion.httpx.post', post), self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(f'/api/doc/approval-steps/{step.id}/approve/', {}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        version.refresh_from_db()
+        return post
+
+    def named_users(self):
+        User.objects.filter(pk=self.author.pk).update(first_name='Jan', last_name='Kowalski')
+        User.objects.filter(pk=self.quality.pk).update(first_name='Łucja', last_name='Żółć')
+
+    def test_full_approval_replaces_pdf_with_footer_version(self):
+        self.named_users()
+        version, _ = self.create()
+        self.callback(version, pdf=SimpleUploadedFile('document.pdf', b'%PDF-1.4 bez stopki'))
+        version.refresh_from_db()
+        old_pdf = version.pdf_file.name
+
+        post = self.approve(version)
+
+        url = post.call_args.args[0]
+        data = post.call_args.kwargs['data']
+        self.assertEqual(url, 'http://converter/footer')
+        today = timezone.localtime().strftime('%d.%m.%Y')
+        self.assertEqual(data['title'], f'INS-{version.document_id:04d} v1')
+        self.assertEqual(json.loads(data['entries']), [
+            {'label': 'Opracowanie', 'name': 'Jan Kowalski', 'date': today},
+            {'label': 'Quality', 'name': 'Łucja Żółć', 'date': today},
+        ])
+        self.assertIsNotNone(version.approvals_stamped_at)
+        with version.pdf_file.open('rb') as handle:
+            self.assertEqual(handle.read(), b'%PDF-1.4 ze stopka')
+        self.assertFalse(version.pdf_file.storage.exists(old_pdf))  # stary PDF usunięty
+
+    def test_approval_before_pdf_ready_adds_footer_on_callback(self):
+        version, _ = self.create()
+        post = self.approve(version)
+        post.assert_not_called()  # PDF jeszcze się konwertuje
+        self.assertEqual(version.status, 'APPROVED')
+
+        post = mock.Mock(return_value=httpx.Response(200, content=b'%PDF-1.4 ze stopka'))
+        with mock.patch('doc.conversion.httpx.post', post), self.captureOnCommitCallbacks(execute=True):
+            self.callback(version, pdf=SimpleUploadedFile('document.pdf', b'%PDF-1.4 bez stopki'))
+        version.refresh_from_db()
+        self.assertEqual(post.call_args.args[0], 'http://converter/footer')
+        self.assertIsNotNone(version.approvals_stamped_at)
+
+    def test_footer_failure_keeps_old_pdf_and_command_retries(self):
+        version, _ = self.create()
+        self.callback(version, pdf=SimpleUploadedFile('document.pdf', b'%PDF-1.4 bez stopki'))
+        self.approve(version, footer_response=httpx.Response(503, json={'detail': 'niedostępny'}))
+        self.assertIsNone(version.approvals_stamped_at)
+        with version.pdf_file.open('rb') as handle:
+            self.assertEqual(handle.read(), b'%PDF-1.4 bez stopki')  # operator dalej widzi stary PDF
+
+        post = mock.Mock(return_value=httpx.Response(200, content=b'%PDF-1.4 ze stopka'))
+        with mock.patch('doc.conversion.httpx.post', post), self.captureOnCommitCallbacks(execute=True):
+            call_command('stamp_approval_footers', stdout=io.StringIO())
+        version.refresh_from_db()
+        self.assertIsNotNone(version.approvals_stamped_at)
+        post.assert_called_once()
+
+    def test_no_footer_for_versions_without_approval_steps(self):
+        """Wersje z importu ze starej bazy (bez kroków akceptacji) zostają bez stopki."""
+        version, _ = self.create()
+        self.callback(version, pdf=SimpleUploadedFile('document.pdf', b'%PDF-1.4'))
+        version.approval_steps.all().delete()
+        DocumentVersion.objects.filter(pk=version.pk).update(status='APPROVED')
+        post = mock.Mock()
+        with mock.patch('doc.conversion.httpx.post', post):
+            call_command('stamp_approval_footers', stdout=io.StringIO())
+        post.assert_not_called()
 
 
 class DocStampTests(APITestCase):
