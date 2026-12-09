@@ -26,7 +26,8 @@ TEMP_MEDIA = tempfile.mkdtemp()
 
 
 def make_user(username, *groups):
-    user = User.objects.create_user(username=username, password='x', is_active=True)
+    # Bez hasła: testy logują przez force_authenticate, a hashowanie PBKDF2 to kilka sekund na konto
+    user = User.objects.create_user(username=username, password=None, is_active=True)
     for name in groups:
         user.groups.add(Group.objects.get_or_create(name=name)[0])
     return user
@@ -247,22 +248,22 @@ class DocApiTests(APITestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn('family_name', response.json())
 
-    def test_author_sees_own_documents_and_others_read_only(self):
+    def test_author_sees_own_documents_and_can_edit_others(self):
         document = self.create_document().json()
         other_author = make_user('author2', 'doc_author')
         self.client.force_authenticate(other_author)
         self.assertEqual(self.client.get('/api/doc/documents/').json(), [])
         self.assertEqual(self.client.get('/api/doc/documents/?scope=mine').json(), [])
 
-        # „Pokaż nie moje instrukcje” – widać, ale bez możliwości zmian
+        # „Pokaż nie moje instrukcje” – każdy dodający ma prawa twórcy także do cudzych instrukcji
         others = self.client.get('/api/doc/documents/?scope=all').json()
-        self.assertEqual([(d['id'], d['can_edit']) for d in others], [(document['id'], False)])
+        self.assertEqual([(d['id'], d['can_edit']) for d in others], [(document['id'], True)])
         detail = self.client.get(f"/api/doc/documents/{document['id']}/").json()
-        self.assertFalse(detail['can_edit'])
-        self.assertFalse(detail['versions'][0]['approval_steps'][0]['can_reassign'])
+        self.assertTrue(detail['can_edit'])
+        self.assertTrue(detail['versions'][0]['approval_steps'][0]['can_reassign'])
         DocumentVersion.objects.filter(pk=document['versions'][0]['id']).update(status='APPROVED')
         change_type = ChangeType.objects.create(name='BHP', sections=['doc_bhp'])
-        self.assertEqual(self.add_version(document['id'], change_type, user=other_author).status_code, 403)
+        self.assertEqual(self.add_version(document['id'], change_type, user=other_author).status_code, 201)
 
         self.client.force_authenticate(self.admin)
         self.assertEqual(len(self.client.get('/api/doc/documents/').json()), 1)
@@ -502,7 +503,7 @@ class DocApiTests(APITestCase):
         self.assertEqual(self.client.get('/api/doc/admin/users/').status_code, 403)
 
     def test_superusers_visible_only_to_superusers(self):
-        root = User.objects.create_superuser(username='root', password='x', email='root@example.com')
+        root = User.objects.create_superuser(username='root', password=None, email='root@example.com')
         staff = make_user('staff', 'doc_quality')
         User.objects.filter(pk=staff.pk).update(is_staff=True)
 
@@ -732,12 +733,11 @@ class DocApiTests(APITestCase):
         quality_step = document['versions'][0]['approval_steps'][0]
         other = make_user('qmember2', 'doc_quality')
 
-        # Twórca widzi w szczegółach, że może zmienić osobę; obcy dodający – nie
+        # Twórca widzi w szczegółach, że może zmienić osobę; osoba spoza sekcji bez roli dodającego – nie
         self.client.force_authenticate(self.author)
         detail = self.client.get(f"/api/doc/documents/{document['id']}/").json()
         self.assertTrue(detail['versions'][0]['approval_steps'][0]['can_reassign'])
-        stranger = make_user('author2', 'doc_author')
-        self.assertEqual(self.assign(stranger, quality_step['id'], other).status_code, 403)
+        self.assertEqual(self.assign(self.operator, quality_step['id'], other).status_code, 403)
 
         response = self.assign(self.author, quality_step['id'], other, 'Kolega ma urlop')
         self.assertEqual(response.status_code, 200, response.content)

@@ -12,7 +12,8 @@ from .models import (
     StepAssignmentLog,
 )
 from .roles import (
-    DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, INTERNAL_SECTIONS, is_managed, is_doc_admin, is_external, managed_sections,
+    DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, INTERNAL_SECTIONS, can_add_documents, is_managed, is_doc_admin, is_external,
+    managed_sections,
     member_sections, requires_assignee, section_people, user_sections,
 )
 from .notifications import notify_active_steps
@@ -251,7 +252,8 @@ class DocumentListSerializer(serializers.ModelSerializer):
     def get_can_edit(self, obj):
         """Nowe wersje dodaje twórca dokumentu albo administrator; cudze instrukcje są tylko do podglądu."""
         user = self._request_user()
-        return bool(user and (obj.created_by_id == user.id or is_doc_admin(user)))
+        # Każdy dodający (i administrator) może dodawać wersje do wszystkich instrukcji, nie tylko swoich
+        return bool(user and can_add_documents(user))
 
     def get_family(self, obj):
         family = obj.phase.operation.family
@@ -543,13 +545,14 @@ class DocumentVersionCreateSerializer(serializers.Serializer):
 
 
 def is_document_author(user, version) -> bool:
-    return user.id in (version.document.created_by_id, version.uploaded_by_id)
+    """Twórca instrukcji / autor wersji albo dowolny dodający (dodający mają prawa twórcy do wszystkich instrukcji)."""
+    return user.id in (version.document.created_by_id, version.uploaded_by_id) or can_add_documents(user)
 
 
 def can_reassign_step(user, step, version=None) -> bool:
     """
     Przekazać oczekujący krok innej osobie z tej samej sekcji może każdy z tej sekcji (członek albo manager)
-    – w każdej sekcji, także bez managera (BHP). Poza sekcją: twórca instrukcji i administrator DOC.
+    – w każdej sekcji, także bez managera (BHP). Poza sekcją: dodający (prawa twórcy) i administrator DOC.
     """
     version = version or step.version
     if step.status != ApprovalStep.Status.PENDING or version.status != DocumentVersion.Status.PENDING:
@@ -570,13 +573,14 @@ def reassign_reason(user, step, version) -> str:
     # manager, inna osoba z sekcji
     if step.assigned_to_id == user.id:
         return Reason.FORWARD
-    if is_document_author(user, version):
+    if user.id in (version.document.created_by_id, version.uploaded_by_id):
         return Reason.AUTHOR
     if step.section in managed_sections(user):
         return Reason.MANAGER
     if step.section in member_sections(user):
         return Reason.FORWARD
-    return Reason.ADMIN
+    # Spoza sekcji: administrator albo inny dodający (ma prawa twórcy)
+    return Reason.ADMIN if is_doc_admin(user) else Reason.AUTHOR
 
 
 def can_decide_step(user, step) -> bool:

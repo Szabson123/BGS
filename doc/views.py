@@ -139,8 +139,8 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
     """
     Lista instrukcji dodającego / administratora; akceptujący (bez roli dodającego) widzi tylko instrukcje,
     w których sam zaakceptował jakiś krok – zawsze tylko do podglądu.
-    ?scope=mine|all – domyślnie dodający widzi swoje, administrator wszystkie; cudze są tylko do podglądu
-    (nowe wersje dodaje twórca albo administrator).
+    ?scope=mine|all – domyślnie dodający widzi swoje, administrator wszystkie; każdy dodający może dodawać
+    wersje także do cudzych instrukcji.
     Filtry: ?search=, ?factory=, ?department=, ?status=, ?family=, ?operation=, ?phase=, ?author=,
     ?change_type=, ?date_from=, ?date_to= (ostatnia wersja), ?awaiting_section=, ?assignee= (aktywny krok).
     """
@@ -266,9 +266,6 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
     @action(detail=True, methods=['post'], url_path='versions')
     def add_version(self, request, pk=None):
         document = self.get_object()
-        if document.created_by_id != request.user.id and not is_doc_admin(request.user):
-            return Response({'detail': 'Nową wersję może dodać tylko twórca instrukcji albo administrator.'},
-                            status=status.HTTP_403_FORBIDDEN)
         serializer = DocumentVersionCreateSerializer(
             data=request.data, context={'request': request, 'document': document}
         )
@@ -663,8 +660,6 @@ class RetryConversionView(APIView):
 
     def post(self, request, version_id):
         version = get_object_or_404(DocumentVersion.objects.select_related('document'), pk=version_id)
-        if not (is_doc_admin(request.user) or version.document.created_by_id == request.user.id):
-            raise Http404
         if not conversion.can_retry(version):
             return Response({'detail': 'Tej konwersji nie można teraz ponowić.'}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
