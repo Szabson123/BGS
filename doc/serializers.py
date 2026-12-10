@@ -32,15 +32,23 @@ class FamilySerializer(serializers.ModelSerializer):
 
 
 class OperationSerializer(serializers.ModelSerializer):
+    # Nazwa rodziny – do wyników wyszukiwania we wszystkich rodzinach (panel administratora)
+    family_name = serializers.CharField(source='family.name', read_only=True)
+
     class Meta:
         model = Operation
-        fields = ['id', 'family', 'name', 'is_active']
+        fields = ['id', 'family', 'family_name', 'name', 'is_active']
 
 
 class PhaseSerializer(serializers.ModelSerializer):
+    # Rodzina i operacja – do wyników wyszukiwania we wszystkich operacjach (panel administratora)
+    family = serializers.IntegerField(source='operation.family_id', read_only=True)
+    family_name = serializers.CharField(source='operation.family.name', read_only=True)
+    operation_name = serializers.CharField(source='operation.name', read_only=True)
+
     class Meta:
         model = Phase
-        fields = ['id', 'operation', 'name', 'is_active']
+        fields = ['id', 'operation', 'operation_name', 'family', 'family_name', 'name', 'is_active']
 
 
 class FactorySerializer(serializers.ModelSerializer):

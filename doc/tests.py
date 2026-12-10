@@ -2,7 +2,7 @@ import io
 import json
 import shutil
 import tempfile
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest import mock
 
 import httpx
@@ -1008,6 +1008,27 @@ class DocConversionTests(APITestCase):
             self.assertEqual(handle.read(), b'%PDF-1.4 ze stopka')
         self.assertFalse(version.pdf_file.storage.exists(old_pdf))  # stary PDF usunięty
 
+    def test_footer_of_short_path_version_carries_earlier_approvals(self):
+        """Mała zmiana (tylko BHP): sekcje spoza ścieżki z ostatniej wcześniejszej zatwierdzonej wersji."""
+        from doc.conversion import approval_footer_entries
+        self.named_users()
+        v1, _ = self.create()
+        when = timezone.make_aware(datetime(2026, 3, 2, 10, 0))
+        v1.approval_steps.update(status='APPROVED', decided_by=self.quality, decided_at=when)
+        ApprovalStep.objects.create(version=v1, order=2, section='doc_bhp', status='APPROVED',
+                                    decided_by=self.author, decided_at=when)
+        DocumentVersion.objects.filter(pk=v1.pk).update(status='APPROVED')
+        v2 = DocumentVersion.objects.create(document=v1.document, version_number=2, file=v1.file.name,
+                                            original_filename='v2.pdf', uploaded_by_id=self.author.pk, status='APPROVED')
+        ApprovalStep.objects.create(version=v2, order=1, section='doc_bhp', status='APPROVED',
+                                    decided_by=self.quality, decided_at=timezone.now())
+        today = timezone.localtime().strftime('%d.%m.%Y')
+        self.assertEqual([(e['label'], e['name'], e['date']) for e in approval_footer_entries(v2)], [
+            ('Opracowanie', 'Jan Kowalski', today),
+            ('BHP', 'Łucja Żółć', today),
+            ('Quality (v1)', 'Łucja Żółć', '02.03.2026'),
+        ])
+
     def test_approval_before_pdf_ready_adds_footer_on_callback(self):
         version, _ = self.create()
         post = self.approve(version)
@@ -1353,3 +1374,25 @@ class DocApproverBrowseTests(APITestCase):
         for user in (self.operator, external):
             self.client.force_authenticate(user)
             self.assertEqual(self.client.get('/api/doc/documents/').status_code, 403)
+
+
+class DocDictionarySearchTests(APITestCase):
+    """Wyszukiwarka w słownikach administratora – także bez wybranego rodzica (np. operacje ze wszystkich rodzin)."""
+
+    def test_search_operations_and_phases_across_parents(self):
+        admin = make_user('admin', 'doc_admin')
+        first, second = Family.objects.create(name='Aidon'), Family.objects.create(name='Marelli')
+        cal_a = Operation.objects.create(family=first, name='Callibration')
+        Operation.objects.create(family=second, name='Callibration')
+        Operation.objects.create(family=second, name='Montaż')
+        Phase.objects.create(operation=cal_a, name='Callibration check')
+        self.client.force_authenticate(admin)
+
+        operations = self.client.get('/api/doc/operations/', {'search': 'callib'}).json()
+        self.assertEqual(sorted(o['family_name'] for o in operations), ['Aidon', 'Marelli'])
+        self.assertEqual(len(self.client.get('/api/doc/operations/', {'search': 'callib', 'family': second.id}).json()), 1)
+
+        phases = self.client.get('/api/doc/phases/', {'search': 'CHECK'}).json()
+        self.assertEqual([(p['family_name'], p['operation_name'], p['family']) for p in phases],
+                         [('Aidon', 'Callibration', first.id)])
+        self.assertEqual(self.client.get('/api/doc/families/', {'search': 'mar'}).json()[0]['name'], 'Marelli')

@@ -162,8 +162,29 @@ def approval_footer_entries(version: DocumentVersion) -> list[dict]:
     """
     Wpisy tabelki zatwierdzeń: najpierw twórca wersji („Opracowanie”), potem sekcje ze ścieżki tej wersji
     w kolejności kroków – osoba, która faktycznie zatwierdziła (przy kilku zatwierdzeniach sekcji: pierwsza).
+    Wersja ze skróconą ścieżką (np. mała zmiana): sekcje spoza ścieżki dostają ostatnie zatwierdzenie
+    z wcześniejszych zatwierdzonych wersji – z dopiskiem, której wersji dotyczy, np. „Production (v1)”.
     Pusta lista = brak zatwierdzeń (np. wersja z importu ze starej bazy).
     """
+    approvals = _section_approvals(version)
+    if not approvals:
+        return []
+    seen = {section for section, _ in approvals}
+    earlier = (DocumentVersion.objects
+               .filter(document_id=version.document_id, version_number__lt=version.version_number,
+                       status=DocumentVersion.Status.APPROVED)
+               .order_by('-version_number'))
+    for previous in earlier:
+        for section, entry in _section_approvals(previous):
+            if section not in seen:
+                seen.add(section)
+                approvals.append((section, {**entry, 'label': f"{entry['label']} (v{previous.version_number})"}))
+    author = {'label': 'Opracowanie', 'name': _person(version.uploaded_by), 'date': _day(version.created_at)}
+    return [author] + [entry for _, entry in approvals]
+
+
+def _section_approvals(version: DocumentVersion) -> list[tuple[str, dict]]:
+    """(sekcja, wpis) – pierwsze zatwierdzenie każdej sekcji w wersji, w kolejności kroków."""
     steps = (version.approval_steps.filter(status=ApprovalStep.Status.APPROVED, decided_by__isnull=False)
              .select_related('decided_by').order_by('order', 'decided_at', 'id'))
     approvals, seen = [], set()
@@ -171,12 +192,9 @@ def approval_footer_entries(version: DocumentVersion) -> list[dict]:
         if step.section in seen:
             continue
         seen.add(step.section)
-        approvals.append({'label': DOC_SECTIONS.get(step.section, step.section),
-                          'name': _person(step.decided_by), 'date': _day(step.decided_at)})
-    if not approvals:
-        return []
-    author = {'label': 'Opracowanie', 'name': _person(version.uploaded_by), 'date': _day(version.created_at)}
-    return [author] + approvals
+        approvals.append((step.section, {'label': DOC_SECTIONS.get(step.section, step.section),
+                                         'name': _person(step.decided_by), 'date': _day(step.decided_at)}))
+    return approvals
 
 
 def needs_approval_footer(version: DocumentVersion) -> bool:

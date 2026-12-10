@@ -53,7 +53,10 @@ MAX_NOTE_FILE_SIZE = 20 * 1024 * 1024
 # --- Słowniki --------------------------------------------------------------
 
 class DictionaryViewSet(viewsets.ModelViewSet):
-    """Odczyt dla wszystkich z DOC, zmiany dla administratora. ?active=1 zwraca tylko aktywne."""
+    """
+    Odczyt dla wszystkich z DOC, zmiany dla administratora. ?active=1 zwraca tylko aktywne,
+    ?search= – po nazwie (także bez rodzica, np. operacje ze wszystkich rodzin).
+    """
     permission_classes = [IsDocAdminOrReadOnly]
     parent_field = None
 
@@ -61,6 +64,9 @@ class DictionaryViewSet(viewsets.ModelViewSet):
         queryset = super().get_queryset()
         if self.request.query_params.get('active') in ('1', 'true'):
             queryset = queryset.filter(is_active=True)
+        search = self.request.query_params.get('search', '').strip()
+        if search:
+            queryset = queryset.filter(name__icontains=search)
         if self.parent_field:
             parent_id = self.request.query_params.get(self.parent_field)
             if parent_id:
@@ -83,13 +89,13 @@ class FamilyViewSet(DictionaryViewSet):
 
 
 class OperationViewSet(DictionaryViewSet):
-    queryset = Operation.objects.all()
+    queryset = Operation.objects.select_related('family')
     serializer_class = OperationSerializer
     parent_field = 'family'
 
 
 class PhaseViewSet(DictionaryViewSet):
-    queryset = Phase.objects.all()
+    queryset = Phase.objects.select_related('operation__family')
     serializer_class = PhaseSerializer
     parent_field = 'operation'
 
@@ -710,6 +716,11 @@ class OperatorDictionaryView(APIView):
 
     def get(self, request):
         queryset = self.model.objects.filter(is_active=True)
+        # Serializery operacji i faz podają nazwy rodzica (rodzina, operacja) – bez zapytania na wiersz
+        if self.model is Operation:
+            queryset = queryset.select_related('family')
+        elif self.model is Phase:
+            queryset = queryset.select_related('operation__family')
         if self.parent_field:
             parent_id = request.query_params.get(self.parent_field)
             if not parent_id or not str(parent_id).isdigit():
