@@ -17,6 +17,20 @@ SOUND_TONES: dict[str, list[list[int]]] = {
     WorkshopNotifier.Sound.BASS_DOWN: [[330, 150], [0, 40], [247, 150], [0, 40], [196, 280]],
     WorkshopNotifier.Sound.BASS_PULSE: [[185, 120], [0, 80], [185, 120], [0, 80], [185, 120]],
     WorkshopNotifier.Sound.BASS_KNOCK: [[262, 100], [0, 130], [196, 160]],
+    # Przybliżenie retro dźwięku komunikatora (z analizy FFT nagrania): seria ~10 „bąbelków”,
+    # każdy to 2–3 krótkie, rosnące schodki – sinusoidy nie oddadzą barwy głosu, tylko melodię
+    WorkshopNotifier.Sound.RETRO_BUBBLE: [
+        [1000, 30], [1150, 30], [1270, 30], [0, 15],
+        [570, 40], [600, 40], [0, 10],
+        [530, 40], [640, 40], [700, 40], [0, 10],
+        [740, 40], [850, 40], [0, 10],
+        [620, 45], [700, 45], [0, 10],
+        [1000, 25], [0, 10],
+        [620, 40], [750, 40], [880, 40], [0, 15],
+        [1200, 60], [0, 30],
+        [750, 30], [810, 30], [0, 40],
+        [800, 25], [970, 20], [1400, 25],
+    ],
 }
 
 FEED_LIMIT = 20

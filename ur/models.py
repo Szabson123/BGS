@@ -499,6 +499,7 @@ class WorkshopNotifier(BaseModel):
         BASS_DOWN = 'bass_down', 'Bas – opadający'
         BASS_PULSE = 'bass_pulse', 'Bas – trzy pulsy'
         BASS_KNOCK = 'bass_knock', 'Bas – puk-puk'
+        RETRO_BUBBLE = 'retro_bubble', 'Komunikator – retro bulgot'
 
     workshop = models.OneToOneField(Workshop, on_delete=models.CASCADE, related_name='notifier')
     # Jawny kod – kierownik musi go móc odczytać przy konfiguracji kolejnego komputera.

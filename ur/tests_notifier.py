@@ -118,7 +118,8 @@ class NotifierPanelTests(NotifierBase):
         self.assertEqual(data['code'], self.notifier.code)
         self.assertEqual([s['value'] for s in data['sounds']],
                          ['sms', 'ding', 'triple', 'alarm',
-                          'bass_double', 'bass_gong', 'bass_down', 'bass_pulse', 'bass_knock'])
+                          'bass_double', 'bass_gong', 'bass_down', 'bass_pulse', 'bass_knock',
+                          'retro_bubble'])
         # Każdy dźwięk z listy wyboru ma swoje tony – inaczej aplikacja dostałaby pustą sekwencję
         self.assertTrue(all(s['tones'] for s in data['sounds']))
         self.assertFalse(data['online'])
