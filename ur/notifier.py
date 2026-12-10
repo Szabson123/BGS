@@ -6,6 +6,7 @@ from rest_framework.exceptions import AuthenticationFailed
 
 from .models import Breakdown, WorkshopNotifier
 
+# Ton: [Hz, ms] albo [Hz od, ms, Hz do] – płynne przejście; Hz = 0 to cisza
 SOUND_TONES: dict[str, list[list[int]]] = {
     WorkshopNotifier.Sound.SMS: [[1760, 90], [0, 70], [1760, 90]],
     WorkshopNotifier.Sound.DING: [[1320, 220]],
@@ -18,18 +19,18 @@ SOUND_TONES: dict[str, list[list[int]]] = {
     WorkshopNotifier.Sound.BASS_PULSE: [[185, 120], [0, 80], [185, 120], [0, 80], [185, 120]],
     WorkshopNotifier.Sound.BASS_KNOCK: [[262, 100], [0, 130], [196, 160]],
     # Przybliżenie retro dźwięku komunikatora (z analizy FFT nagrania): seria ~10 „bąbelków”,
-    # każdy to 2–3 krótkie, rosnące schodki – sinusoidy nie oddadzą barwy głosu, tylko melodię
+    # każdy to jedno płynne przejście w górę [Hz od, ms, Hz do]. Starsza aplikacja zagra je płasko.
     WorkshopNotifier.Sound.RETRO_BUBBLE: [
-        [1000, 30], [1150, 30], [1270, 30], [0, 15],
-        [570, 40], [600, 40], [0, 10],
-        [530, 40], [640, 40], [700, 40], [0, 10],
-        [740, 40], [850, 40], [0, 10],
-        [620, 45], [700, 45], [0, 10],
-        [1000, 25], [0, 10],
-        [620, 40], [750, 40], [880, 40], [0, 15],
-        [1200, 60], [0, 30],
-        [750, 30], [810, 30], [0, 40],
-        [800, 25], [970, 20], [1400, 25],
+        [1000, 90, 1270], [0, 15],
+        [570, 80, 610], [0, 10],
+        [530, 120, 710], [0, 10],
+        [740, 80, 860], [0, 10],
+        [620, 90, 710], [0, 10],
+        [950, 25, 1050], [0, 10],
+        [620, 120, 890], [0, 15],
+        [1150, 60, 1220], [0, 30],
+        [750, 60, 820], [0, 40],
+        [800, 70, 1400],
     ],
 }
 
