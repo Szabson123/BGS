@@ -240,6 +240,9 @@ class DocumentListSerializer(serializers.ModelSerializer):
     phase = serializers.SerializerMethodField()
     factory = serializers.CharField(source='factory.name')
     department = serializers.CharField(source='department.name')
+    # Id fabryki i działu – do okna zmiany miejsca na liście
+    factory_id = serializers.IntegerField(source='factory.id', read_only=True)
+    department_id = serializers.IntegerField(source='department.id', read_only=True)
     created_by_name = serializers.SerializerMethodField()
     latest_version = serializers.SerializerMethodField()
     current_version_number = serializers.SerializerMethodField()
@@ -249,7 +252,7 @@ class DocumentListSerializer(serializers.ModelSerializer):
     class Meta:
         model = Document
         fields = [
-            'id', 'number', 'title', 'family', 'operation', 'phase', 'factory', 'department',
+            'id', 'number', 'title', 'family', 'operation', 'phase', 'factory', 'department', 'factory_id', 'department_id',
             'created_by_name', 'created_at', 'latest_version', 'current_version_number', 'approval_path', 'can_edit',
         ]
 
@@ -311,11 +314,9 @@ class DocumentListSerializer(serializers.ModelSerializer):
 
 class DocumentDetailSerializer(DocumentListSerializer):
     versions = DocumentVersionSerializer(many=True, read_only=True)
-    factory_id = serializers.IntegerField(source='factory.id', read_only=True)
-    department_id = serializers.IntegerField(source='department.id', read_only=True)
 
     class Meta(DocumentListSerializer.Meta):
-        fields = DocumentListSerializer.Meta.fields + ['factory_id', 'department_id', 'versions']
+        fields = DocumentListSerializer.Meta.fields + ['versions']
 
 
 def _validate_has_no_pending(document):
@@ -439,15 +440,46 @@ def _find_or_new(model, name, label, **parent):
     return existing
 
 
-class DocumentCreateSerializer(serializers.Serializer):
+def resolve_place(attrs):
     """
-    Nowy dokument z pierwszą wersją pliku i jej ścieżką akceptacji.
+    Miejsce z pól `phase` albo `family`/`family_name`, `operation`/`operation_name`, `phase_name`:
+    ustawia attrs['phase'] (istniejąca faza) albo attrs['_new_place'] (pozycje do utworzenia przy zapisie).
+    """
+    names = {key: attrs.pop(f'{key}_name', '') for key in ('family', 'operation', 'phase')}
+    family, operation = attrs.pop('family', None), attrs.pop('operation', None)
+    if attrs.get('phase'):
+        return attrs
 
-    Miejsce: `phase` (id istniejącej fazy) albo rodzina/operacja/faza podane jako id lub wpisana nazwa
-    (`family`/`family_name`, `operation`/`operation_name`, `phase_name`). Brakujące pozycje
-    tworzą się razem z dokumentem, w jednej transakcji.
-    """
-    title = serializers.CharField(max_length=255)
+    if not family:
+        if not names['family']:
+            raise serializers.ValidationError({'family_name': 'Wybierz lub wpisz rodzinę.'})
+        family = _find_or_new(Family, names['family'], 'family')
+    if operation and family and operation.family_id != family.id:
+        raise serializers.ValidationError({'operation': 'Operacja nie należy do wybranej rodziny.'})
+    if not operation:
+        if not names['operation']:
+            raise serializers.ValidationError({'operation_name': 'Wybierz lub wpisz operację.'})
+        operation = _find_or_new(Operation, names['operation'], 'operation', family=family)
+    if not names['phase']:
+        raise serializers.ValidationError({'phase_name': 'Wybierz lub wpisz fazę.'})
+    phase = _find_or_new(Phase, names['phase'], 'phase', operation=operation)
+
+    if phase:
+        attrs['phase'] = phase
+    else:
+        attrs['_new_place'] = {'family': family, 'operation': operation, 'names': names}
+    return attrs
+
+
+def create_place(place):
+    """Tworzy brakującą rodzinę / operację / fazę z resolve_place (w transakcji wywołującego)."""
+    family = place['family'] or Family.objects.create(name=place['names']['family'])
+    operation = place['operation'] or Operation.objects.create(family=family, name=place['names']['operation'])
+    return Phase.objects.create(operation=operation, name=place['names']['phase'])
+
+
+class PlaceFieldsMixin(serializers.Serializer):
+    """Pola miejsca dokumentu: istniejąca faza albo rodzina/operacja/faza jako id lub wpisana nazwa."""
     phase = serializers.PrimaryKeyRelatedField(queryset=Phase.objects.filter(is_active=True), required=False)
     family = serializers.PrimaryKeyRelatedField(queryset=Family.objects.filter(is_active=True), required=False)
     operation = serializers.PrimaryKeyRelatedField(queryset=Operation.objects.filter(is_active=True), required=False)
@@ -456,6 +488,33 @@ class DocumentCreateSerializer(serializers.Serializer):
     phase_name = serializers.CharField(max_length=255, required=False, allow_blank=True, trim_whitespace=True)
     factory = serializers.PrimaryKeyRelatedField(queryset=Factory.objects.filter(is_active=True))
     department = serializers.PrimaryKeyRelatedField(queryset=Department.objects.filter(is_active=True))
+
+
+class DocumentPlaceSerializer(PlaceFieldsMixin):
+    """Zmiana miejsca istniejącej instrukcji (rodzina/operacja/faza, fabryka, dział) – okno z listy instrukcji."""
+
+    def validate(self, attrs):
+        return resolve_place(attrs)
+
+    def update(self, document, validated_data):
+        new_place = validated_data.pop('_new_place', None)
+        with transaction.atomic():
+            document.phase = create_place(new_place) if new_place else validated_data['phase']
+            document.factory = validated_data['factory']
+            document.department = validated_data['department']
+            document.save(update_fields=['phase', 'factory', 'department', 'updated_at'])
+        return document
+
+
+class DocumentCreateSerializer(PlaceFieldsMixin):
+    """
+    Nowy dokument z pierwszą wersją pliku i jej ścieżką akceptacji.
+
+    Miejsce: `phase` (id istniejącej fazy) albo rodzina/operacja/faza podane jako id lub wpisana nazwa
+    (`family`/`family_name`, `operation`/`operation_name`, `phase_name`). Brakujące pozycje
+    tworzą się razem z dokumentem, w jednej transakcji.
+    """
+    title = serializers.CharField(max_length=255)
     file = serializers.FileField()
     change_description = serializers.CharField(required=False, allow_blank=True, default='')
     approval_path = ApprovalPathField()
@@ -463,36 +522,7 @@ class DocumentCreateSerializer(serializers.Serializer):
 
     def validate(self, attrs):
         attrs['assignees'] = resolve_assignees(attrs['approval_path'], attrs.get('assignees') or {})
-        names = {key: attrs.pop(f'{key}_name', '') for key in ('family', 'operation', 'phase')}
-        family, operation = attrs.pop('family', None), attrs.pop('operation', None)
-        if attrs.get('phase'):
-            return attrs
-
-        if not family:
-            if not names['family']:
-                raise serializers.ValidationError({'family_name': 'Wybierz lub wpisz rodzinę.'})
-            family = _find_or_new(Family, names['family'], 'family')
-        if operation and family and operation.family_id != family.id:
-            raise serializers.ValidationError({'operation': 'Operacja nie należy do wybranej rodziny.'})
-        if not operation:
-            if not names['operation']:
-                raise serializers.ValidationError({'operation_name': 'Wybierz lub wpisz operację.'})
-            operation = _find_or_new(Operation, names['operation'], 'operation', family=family)
-        if not names['phase']:
-            raise serializers.ValidationError({'phase_name': 'Wybierz lub wpisz fazę.'})
-        phase = _find_or_new(Phase, names['phase'], 'phase', operation=operation)
-
-        if phase:
-            attrs['phase'] = phase
-        else:
-            attrs['_new_place'] = {'family': family, 'operation': operation, 'names': names}
-        return attrs
-
-    @staticmethod
-    def _create_place(place):
-        family = place['family'] or Family.objects.create(name=place['names']['family'])
-        operation = place['operation'] or Operation.objects.create(family=family, name=place['names']['operation'])
-        return Phase.objects.create(operation=operation, name=place['names']['phase'])
+        return resolve_place(attrs)
 
     def create(self, validated_data):
         user = self.context['request'].user
@@ -503,7 +533,7 @@ class DocumentCreateSerializer(serializers.Serializer):
         new_place = validated_data.pop('_new_place', None)
         with transaction.atomic():
             if new_place:
-                validated_data['phase'] = self._create_place(new_place)
+                validated_data['phase'] = create_place(new_place)
             document = Document.objects.create(created_by=user, **validated_data)
             _create_version(document, file, change_description, approval_path, user, assignees)
         return document

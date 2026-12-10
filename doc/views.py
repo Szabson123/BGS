@@ -38,6 +38,7 @@ from .roles import (
 from .serializers import (
     FamilySerializer, OperationSerializer, PhaseSerializer, FactorySerializer, DepartmentSerializer,
     DocumentListSerializer, DocumentDetailSerializer, DocumentCreateSerializer, DocumentVersionCreateSerializer,
+    DocumentPlaceSerializer,
     OperatorDocumentSerializer, PendingApprovalSerializer, NotificationSerializer, ChangeTypeSerializer,
     can_reassign_step, can_decide_step, reassign_reason, user_display_name,
     DocUserSerializer, DocUserGroupsSerializer, DocUserCreateSerializer,
@@ -155,7 +156,7 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
 
     def get_permissions(self):
         # Dodawanie dokumentów i wersji – tylko dodający i administratorzy
-        if self.action in ('create', 'add_version'):
+        if self.action in ('create', 'add_version', 'place'):
             return [CanAddDocuments()]
         return super().get_permissions()
 
@@ -280,6 +281,16 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         detail = self.get_queryset().get(pk=document.pk)
         return Response(DocumentDetailSerializer(detail, context={'request': request}).data,
                         status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=['patch'])
+    def place(self, request, pk=None):
+        """Zmiana miejsca instrukcji (body: phase albo family/operation/*_name, factory, department) – dodający."""
+        document = self.get_object()
+        serializer = DocumentPlaceSerializer(document, data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        updated = self.get_queryset().get(pk=document.pk)
+        return Response(DocumentListSerializer(updated, context={'request': request}).data)
 
     @action(detail=False, methods=['get'])
     def authors(self, request):

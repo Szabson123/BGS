@@ -1396,3 +1396,48 @@ class DocDictionarySearchTests(APITestCase):
         self.assertEqual([(p['family_name'], p['operation_name'], p['family']) for p in phases],
                          [('Aidon', 'Callibration', first.id)])
         self.assertEqual(self.client.get('/api/doc/families/', {'search': 'mar'}).json()[0]['name'], 'Marelli')
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA)
+class DocPlaceEditTests(APITestCase):
+    """Zmiana miejsca instrukcji z listy: rodzina/operacja/faza (także nowe), fabryka, dział – tylko dodający."""
+    setUp = DocApiTests.setUp
+    upload = DocApiTests.upload
+    create_document = DocApiTests.create_document
+    decide = DocApiTests.decide
+
+    def test_author_moves_document_to_other_place(self):
+        document = self.create_document().json()
+        other_phase = Phase.objects.create(operation=Operation.objects.create(
+            family=Family.objects.create(name='Marelli'), name='Calibration'), name='90')
+        factory2, department2 = Factory.objects.create(name='Zakład 2'), Department.objects.create(name='SMT')
+        self.client.force_authenticate(make_user('author2', 'doc_author'))  # każdy dodający
+        response = self.client.patch(f"/api/doc/documents/{document['id']}/place/",
+                                     {'phase': other_phase.id, 'factory': factory2.id, 'department': department2.id},
+                                     format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        data = response.json()
+        self.assertEqual((data['family']['name'], data['operation']['name'], data['phase']['name']),
+                         ('Marelli', 'Calibration', '90'))
+        self.assertEqual((data['factory'], data['department_id']), ('Zakład 2', department2.id))
+
+    def test_new_names_create_place_and_validation(self):
+        document = self.create_document().json()
+        family = Family.objects.get(name='Kebaby')
+        self.client.force_authenticate(self.author)
+        url = f"/api/doc/documents/{document['id']}/place/"
+        response = self.client.patch(url, {'family': family.id, 'operation_name': 'Nowa operacja', 'phase_name': '10',
+                                           'factory': self.factory.id, 'department': self.department.id}, format='json')
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(Phase.objects.filter(name='10', operation__name='Nowa operacja', operation__family=family).exists())
+        self.assertEqual(self.client.patch(url, {'family': family.id, 'factory': self.factory.id,
+                                                 'department': self.department.id}, format='json').status_code, 400)
+
+    def test_approver_cannot_move(self):
+        document = self.create_document().json()
+        self.decide(self.quality, document['versions'][0]['approval_steps'][0]['id'])
+        self.client.force_authenticate(self.quality)
+        response = self.client.patch(f"/api/doc/documents/{document['id']}/place/",
+                                     {'phase': self.phase.id, 'factory': self.factory.id,
+                                      'department': self.department.id}, format='json')
+        self.assertEqual(response.status_code, 403)
