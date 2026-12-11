@@ -1,14 +1,4 @@
-"""
-Terminowe zastępstwa w akceptacji (models.Substitution).
 
-Zastępstwo przepisuje kroki na zastępcę – w sekcjach, do których zastępca należy:
-- start (date_from): oczekujące kroki nieobecnego trafiają do zastępcy (log SUBSTITUTE, powiadomienie),
-- w trakcie: kto wskaże nieobecnego (twórca przy wysyłce, przekierowanie), przypisuje krok od razu zastępcy,
-- koniec (po date_to albo „Zakończ”): nierozpatrzone kroki, które przyszły przez zastępstwo, wracają (SUBSTITUTE_END).
-
-Start i koniec wykonuje sync_substitutions() – wołana przy zapisie zastępstwa oraz przy odpytywaniu
-skrzynki i powiadomień (dzwonek robi to co kilkadziesiąt sekund), więc nie potrzeba zadania w tle.
-"""
 from django.contrib.auth import get_user_model
 from django.db import transaction
 from django.utils import timezone
