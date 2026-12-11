@@ -50,8 +50,12 @@ class IsURAdminOrOwnerOrReadOnlyParticipant(permissions.BasePermission):
         return request.method in permissions.SAFE_METHODS
 
 PRODUCTION_SUPERVISOR_GROUP = 'ur_production_supervisor'
+# Zmianowy – pracownik produkcji o roli niżej niż supervisor; nadaje ją supervisor na liście pracowników
+PRODUCTION_MANAGER_GROUP = 'ur_production_manager'
 WORKSHOP_MANAGER_GROUP = 'ur_owner'
-PRIORITY_WINDOW_MANAGER_GROUPS = [PRODUCTION_SUPERVISOR_GROUP, WORKSHOP_MANAGER_GROUP]
+# Priorytety ustawione przez produkcję (supervisor, zmianowy) obowiązują we wszystkich warsztatach
+PRODUCTION_PRIORITY_GROUPS = [PRODUCTION_SUPERVISOR_GROUP, PRODUCTION_MANAGER_GROUP]
+PRIORITY_WINDOW_MANAGER_GROUPS = PRODUCTION_PRIORITY_GROUPS + [WORKSHOP_MANAGER_GROUP]
 
 
 def can_manage_priority_windows(user) -> bool:
@@ -61,10 +65,10 @@ def can_manage_priority_windows(user) -> bool:
 
 
 def can_set_breakdown_priority(user) -> bool:
-    """Priorytet przy zgłaszaniu awarii wybiera tylko mistrz produkcji (oraz superuser)."""
+    """Priorytet awarii (przy zgłaszaniu i przyciskiem) ustawia mistrz produkcji, zmianowy i superuser."""
     if not user or not user.is_authenticated:
         return False
-    return user.is_superuser or user.groups.filter(name=PRODUCTION_SUPERVISOR_GROUP).exists()
+    return user.is_superuser or user.groups.filter(name__in=PRODUCTION_PRIORITY_GROUPS).exists()
 
 
 class CanManagePriorityWindows(permissions.BasePermission):

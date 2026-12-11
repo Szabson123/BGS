@@ -13,6 +13,7 @@ class Command(BaseCommand):
             'ur_production',
             'ur_supervisor',
             'ur_production_supervisor',
+            'ur_production_manager',
             'ur_process_engineer',
         ]
 

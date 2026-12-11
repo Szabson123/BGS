@@ -7,7 +7,8 @@ from rest_framework.response import Response
 from .permissions import CanManagePriorityWindows
 from .priority_window_serializers import MachinePriorityWindowSerializer
 from .serializers import MachineSerializer
-from .priority_windows import lines_in_scope, machines_in_scope, raise_open_breakdowns, windows_in_scope
+from .priority_windows import (lines_in_scope, machines_in_scope, raise_open_breakdowns, sets_global_windows,
+                               user_workshops, windows_in_scope)
 
 
 class MachinePriorityWindowViewSet(viewsets.ModelViewSet):
@@ -54,7 +55,16 @@ class MachinePriorityWindowViewSet(viewsets.ModelViewSet):
         # Ten sam kształt co przy zgłaszaniu awarii – front używa wspólnej wyszukiwarki maszyn
         machines = machines_in_scope(request.user).order_by('name')
         lines = lines_in_scope(request.user).order_by('name')
+        is_global = sets_global_windows(request.user)
+        # Warsztaty kierownika z liniami, na których mają maszyny – front pokazuje wybór warsztatu dla linii
+        workshops = [] if is_global else [
+            {'id': w.id, 'name': w.name,
+             'line_ids': sorted({lid for lid in w.machines.values_list('line_id', flat=True) if lid})}
+            for w in user_workshops(request.user).order_by('name')
+        ]
         return Response({
             'machines': MachineSerializer(machines, many=True).data,
             'lines': [{'id': line.id, 'name': line.name} for line in lines],
+            'scope': 'production' if is_global else 'workshop',
+            'workshops': workshops,
         })

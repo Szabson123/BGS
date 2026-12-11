@@ -307,3 +307,112 @@ class DepartmentHighLimitTests(PriorityWindowBase):
         self.client.force_authenticate(self.supervisor)
         response = self.client.put(f'{URL}{w.id}/', self.window_payload(self.machine, 0, 6), format='json')
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.content)
+
+
+class WindowSourceTests(PriorityWindowBase):
+    """Kto ustawił okno: produkcja – wszystkie warsztaty, kierownik warsztatu – tylko jego warsztat."""
+
+    def setUp(self):
+        super().setUp()
+        self.other_manager = self._user('kierownik_b', 'ur_owner')
+        self.other_workshop.owner = self.other_manager
+        self.other_workshop.save()
+        # Maszyna warsztatu B na tej samej linii co Tokarka warsztatu A
+        self.other_line_machine = Machine.objects.create(name='Wiertarka', workshop=self.other_workshop, line=self.line)
+
+    def line_payload(self, **extra):
+        data = {'line': self.line.id, 'priority': 'MID',
+                'start_at': (self.now - timedelta(hours=1)).isoformat(),
+                'end_at': (self.now + timedelta(hours=1)).isoformat()}
+        data.update(extra)
+        return data
+
+    def visible_ids(self, user):
+        self.client.force_authenticate(user)
+        return {w['id'] for w in self.client.get(URL).json()}
+
+    def test_workshop_manager_line_window_scoped_to_own_workshop(self):
+        self.client.force_authenticate(self.manager)
+        res = self.client.post(URL, self.line_payload(), format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        self.assertEqual(res.json()['source'], 'workshop')
+        self.assertEqual(res.json()['workshop_detail']['name'], 'Hala A')
+
+        self.assertIn(res.json()['id'], self.visible_ids(self.manager))
+        self.assertNotIn(res.json()['id'], self.visible_ids(self.other_manager))
+
+        self.assertEqual(self.report(self.workshop_machine).priority, 'MID')
+        self.assertEqual(self.report(self.other_line_machine).priority, 'NONE')
+
+    def test_production_line_window_applies_to_all_workshops(self):
+        window = self.window(machine=None, line=self.line, priority='MID', created_by=self.supervisor)
+        self.assertIn(window.id, self.visible_ids(self.manager))
+        self.assertIn(window.id, self.visible_ids(self.other_manager))
+        self.assertEqual(self.report(self.workshop_machine).priority, 'MID')
+        self.assertEqual(self.report(self.other_line_machine).priority, 'MID')
+
+    def test_supervisor_creates_production_window(self):
+        self.client.force_authenticate(self.supervisor)
+        res = self.client.post(URL, self.line_payload(), format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        self.assertEqual(res.json()['source'], 'production')
+        self.assertIsNone(MachinePriorityWindow.objects.get(id=res.json()['id']).workshop)
+
+    def test_workshop_window_raises_only_own_open_breakdowns(self):
+        own = self.report(self.workshop_machine)
+        foreign = self.report(self.other_line_machine)
+        self.client.force_authenticate(self.manager)
+        res = self.client.post(URL, self.line_payload(), format='json')
+        self.assertEqual(res.json()['raised_breakdowns'], 1)
+        own.refresh_from_db()
+        foreign.refresh_from_db()
+        self.assertEqual((own.priority, foreign.priority), ('MID', 'NONE'))
+
+    def test_manager_with_two_workshops_on_line_must_choose(self):
+        WorkshopParticipant.objects.create(user=self.manager, workshop=self.other_workshop)
+        self.client.force_authenticate(self.manager)
+        res = self.client.post(URL, self.line_payload(), format='json')
+        self.assertEqual(res.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn('workshop', res.json())
+        res = self.client.post(URL, self.line_payload(workshop=self.other_workshop.id), format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        self.assertEqual(res.json()['workshop'], self.other_workshop.id)
+
+    def test_edit_keeps_window_source(self):
+        window = self.window(machine=None, line=self.line, priority='MID', workshop=self.workshop,
+                             created_by=self.manager)
+        self.client.force_authenticate(self.manager)
+        res = self.client.patch(f'{URL}{window.id}/', {'reason': 'audyt'}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.content)
+        window.refresh_from_db()
+        self.assertEqual(window.workshop, self.workshop)
+
+
+class ProductionManagerPriorityTests(PriorityWindowBase):
+    """Zmianowy: priorytety maszyn/linii, przycisk „Nadaj priorytet” i wybór przy zgłaszaniu."""
+
+    def setUp(self):
+        super().setUp()
+        self.prod_manager = self._user('kierownik_prod', 'ur_production')
+        self.prod_manager.groups.add(Group.objects.get_or_create(name='ur_production_manager')[0])
+        CurrentDepartment.objects.create(user=self.prod_manager, department=self.dept)
+
+    def test_sets_priority_when_reporting(self):
+        self.assertEqual(self.report(self.machine, priority='HIGH', user=self.prod_manager).priority, 'HIGH')
+
+    def test_sets_high_priority_with_button(self):
+        bd = Breakdown.objects.create(machine=self.machine, priority='MID')
+        self.client.force_authenticate(self.prod_manager)
+        res = self.client.post(f'/api/ur/breakdowns/{bd.id}/set-high-priority/', {}, format='json')
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.content)
+        bd.refresh_from_db()
+        self.assertEqual(bd.priority, 'HIGH')
+
+    def test_sets_machine_and_line_windows_for_all_workshops(self):
+        self.client.force_authenticate(self.prod_manager)
+        for target in ({'machine': self.machine.id}, {'line': self.line.id}):
+            res = self.client.post(URL, {**target, 'priority': 'MID',
+                                         'start_at': (self.now - timedelta(hours=1)).isoformat(),
+                                         'end_at': (self.now + timedelta(hours=1)).isoformat()}, format='json')
+            self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+            self.assertEqual(res.json()['source'], 'production')

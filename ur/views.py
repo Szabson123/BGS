@@ -14,7 +14,7 @@ from rest_framework.decorators import action
 from rest_framework.pagination import PageNumberPagination
 from django_filters import rest_framework as filters
 from rest_framework.parsers import MultiPartParser, FormParser
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import PermissionDenied, ValidationError
 
 from django.contrib.auth.models import Group
 from .models import (Breakdown, AdditionalEndingBreakdownInfo, BreakdownMove, Machine, ClosingBreakdownTypes, ResponsibleForBreakdown, Workshop, Department, WorkshopParticipant,
@@ -31,7 +31,8 @@ from .services import (create_breakdown_with_initial_move, MoveBreakdownService,
                        append_repair_notes, set_high_priority)
 from .filters import BreakdownFilter, BreakdownMoveFilter
 from .mixins import WorkshopContextMixin, CurrentWorkshopMixin, CurrentDepartmentsMixin
-from .permissions import IsURAdminOrOwnerOrReadOnlyParticipant, can_set_breakdown_priority
+from .permissions import (IsURAdminOrOwnerOrReadOnlyParticipant, can_set_breakdown_priority,
+                          PRODUCTION_MANAGER_GROUP, PRODUCTION_SUPERVISOR_GROUP)
 
 from user.models import CustomUser
 from user.permissions import IsProductionSupervisorOrAdmin, is_production_admin, is_quality_user, uses_department_scope
@@ -292,13 +293,13 @@ class BreakdownAppendDescriptionView(GenericAPIView):
 
 
 class BreakdownSetHighPriorityView(GenericAPIView):
-    """„Nadaj priorytet” w panelu awarii – tylko mistrz produkcji (oraz superuser)."""
+    """„Nadaj priorytet” w panelu awarii – mistrz produkcji, zmianowy (oraz superuser)."""
     permission_classes = [IsAuthenticated]
 
     def post(self, request, breakdown_id):
         get_object_or_404(Breakdown, pk=breakdown_id)
         if not can_set_breakdown_priority(request.user):
-            raise PermissionDenied("Priorytet awarii może nadać tylko mistrz produkcji.")
+            raise PermissionDenied("Priorytet awarii może nadać tylko mistrz produkcji lub zmianowy.")
 
         updated = set_high_priority(breakdown_id)
         return Response({"detail": "Nadano wysoki priorytet.", "priority": updated.priority}, status=status.HTTP_200_OK)
@@ -607,6 +608,24 @@ class ProductionWorkerViewSet(viewsets.ModelViewSet):
         user = self.get_object()
         user.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+    @action(detail=True, methods=['post'], url_path='set-manager')
+    def set_manager(self, request, pk=None):
+        """Supervisor (lub admin) nadaje albo odbiera rolę zmianowego: {"is_manager": true|false}."""
+        worker = self.get_object()
+        if worker.groups.filter(name=PRODUCTION_SUPERVISOR_GROUP).exists():
+            raise ValidationError("Supervisor produkcji nie może być jednocześnie zmianowym.")
+        is_manager = request.data.get('is_manager')
+        if not isinstance(is_manager, bool):
+            raise ValidationError({"is_manager": "Podaj true albo false."})
+
+        group, _ = Group.objects.get_or_create(name=PRODUCTION_MANAGER_GROUP)
+        if is_manager:
+            worker.groups.add(group)
+        else:
+            worker.groups.remove(group)
+        worker = self.get_queryset().get(pk=worker.pk)
+        return Response(self.get_serializer(worker).data)
 
 
 class ProductionTeamViewSet(viewsets.ModelViewSet):

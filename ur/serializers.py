@@ -40,12 +40,16 @@ class ProductionWorkerSerializer(UserSerializer):
     teams = TeamRefSerializer(source='production_teams', many=True, read_only=True)
     supervised_teams = TeamRefSerializer(source='supervised_production_teams', many=True, read_only=True)
     is_supervisor = serializers.SerializerMethodField()
+    is_manager = serializers.SerializerMethodField()
 
     class Meta(UserSerializer.Meta):
-        fields = UserSerializer.Meta.fields + ['teams', 'supervised_teams', 'is_supervisor']
+        fields = UserSerializer.Meta.fields + ['teams', 'supervised_teams', 'is_supervisor', 'is_manager']
 
     def get_is_supervisor(self, obj):
         return any(g.name == 'ur_production_supervisor' for g in obj.groups.all())
+
+    def get_is_manager(self, obj):
+        return any(g.name == 'ur_production_manager' for g in obj.groups.all())
 
 
 class ProductionTeamSerializer(serializers.ModelSerializer):

@@ -14,7 +14,7 @@ def is_quality_user(user) -> bool:
 
 
 UR_STAFF_GROUPS = ['ur_admin', 'ur_owner', 'ur_supervisor', 'ur_cordinator', 'ur_worker']
-DEPARTMENT_SCOPED_GROUPS = ['ur_production', 'ur_production_supervisor', QUALITY_GROUP]
+DEPARTMENT_SCOPED_GROUPS = ['ur_production', 'ur_production_supervisor', 'ur_production_manager', QUALITY_GROUP]
 
 
 def uses_department_scope(user) -> bool:

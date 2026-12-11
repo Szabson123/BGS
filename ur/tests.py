@@ -698,3 +698,52 @@ class HideDjangoAdminsInWorkshopManagerTests(TestCase):
         self.assertIn(self.free_user.id, candidates)
         self.assertNotIn(self.superuser.id, candidates)
         self.assertNotIn(self.staff.id, candidates)
+
+
+class ProductionManagerRoleTests(ProductionTeamTests):
+    """Supervisor nadaje/odbiera rolę zmianowego pracownikom ze swojej listy."""
+
+    def _set(self, worker, value):
+        return self.client.post(f'/api/ur/production-workers/{worker.id}/set-manager/', {'is_manager': value},
+                                format='json')
+
+    def test_supervisor_toggles_manager_role(self):
+        self.client.force_authenticate(self.sup_a)
+        res = self._set(self.worker_a, True)
+        self.assertEqual(res.status_code, status.HTTP_200_OK, res.content)
+        self.assertTrue(res.json()['is_manager'])
+        self.assertTrue(self.worker_a.groups.filter(name='ur_production_manager').exists())
+        # Kierownik dalej jest na liście pracowników z flagą
+        listed = {w['id']: w for w in self.client.get('/api/ur/production-workers/').json()}
+        self.assertTrue(listed[self.worker_a.id]['is_manager'])
+
+        res = self._set(self.worker_a, False)
+        self.assertFalse(res.json()['is_manager'])
+        self.assertFalse(self.worker_a.groups.filter(name='ur_production_manager').exists())
+
+    def test_supervisor_cannot_change_other_teams_worker(self):
+        self.client.force_authenticate(self.sup_a)
+        self.assertEqual(self._set(self.worker_b, True).status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_operator_cannot_set_manager(self):
+        self.client.force_authenticate(self.worker_free)
+        self.assertEqual(self._set(self.worker_a, True).status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_invalid_value_rejected(self):
+        self.client.force_authenticate(self.sup_a)
+        self.assertEqual(self._set(self.worker_a, 'tak').status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_manager_sets_production_priority_window(self):
+        dept = Department.objects.create(name='Montaż')
+        machine = Machine.objects.create(name='Prasa', department=dept)
+        CurrentDepartment.objects.create(user=self.worker_a, department=dept)
+        self.worker_a.groups.add(Group.objects.get_or_create(name='ur_production_manager')[0])
+
+        self.client.force_authenticate(self.worker_a)
+        now = timezone.now()
+        res = self.client.post('/api/ur/machine-priority-windows/', {
+            'machine': machine.id, 'priority': 'MID',
+            'start_at': (now - timedelta(hours=1)).isoformat(), 'end_at': (now + timedelta(hours=1)).isoformat(),
+        }, format='json')
+        self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
+        self.assertEqual(res.json()['source'], 'production')

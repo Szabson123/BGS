@@ -261,6 +261,8 @@ class BreakdownMove(BaseModel):
 
 # Komentarz -> okno priorytetu ustawia mistrz produkcji lub kierownik warsztatu: każda awaria zgłoszona w tym czasie na maszynie
 # (albo dowolnej maszynie linii) dostaje co najmniej ten priorytet. Okno nigdy nie obniża priorytetu.
+# workshop: puste = okno ustawione przez produkcję (obowiązuje i widać je we wszystkich warsztatach),
+# ustawione = okno kierownika warsztatu – dotyczy tylko maszyn tego warsztatu, inne warsztaty go nie widzą.
 
 class MachinePriorityWindow(BaseModel):
     REASON_MAX_LENGTH = 500
@@ -272,6 +274,7 @@ class MachinePriorityWindow(BaseModel):
     end_at = models.DateTimeField()
     reason = models.CharField(max_length=REASON_MAX_LENGTH, null=True, blank=True)
     created_by = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='machine_priority_windows')
+    workshop = models.ForeignKey(Workshop, on_delete=models.CASCADE, null=True, blank=True, related_name='priority_windows')
 
     class Meta:
         ordering = ['-start_at']
