@@ -445,6 +445,13 @@ class BreakdownReportSmartSearchTests(TestCase):
         self.assertEqual(self._ids('tester wyciek'), [self.leak.id])
         self.assertEqual(self._ids('9911'), [self.leak.id])
 
+    def test_sql_has_no_backslash_escapes(self):
+        # django-querycount (DEBUG) wkleja SQL do re.sub jako tekst zastępczy – „\\s” dawało PatternError
+        import re
+        from .filters import BreakdownFilter
+        qs = BreakdownFilter({'search': 'fvt6 olej'}, queryset=Breakdown.objects.all()).qs
+        self.assertIsNone(re.search(r'\\[A-Za-z]', str(qs.query)))
+
     def test_reporter_and_number(self):
         self.assertEqual(self._ids('lukasz wisniew'), [self.leak.id])
         self.assertEqual(self._ids(f'#{self.press.id}'), [self.press.id])

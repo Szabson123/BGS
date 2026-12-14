@@ -10,7 +10,11 @@ from .models import Breakdown, BreakdownMove
 from user.models import CustomUser
 
 
-SEARCH_SEPARATORS = r'[\s\-_./\\]+'
+# Spacje, myślniki, podkreślenia, kropki, ukośniki – pomijane w nazwie maszyny („fvt6” = „FVT 6”).
+# Wzorzec SQL celowo bez backslashy: django-querycount (DEBUG) wkleja treść SQL do re.sub
+# jako tekst zastępczy, a „\s” wywala tam „bad escape”.
+SEARCH_SEPARATORS = r'[\s_./-]+'
+SQL_SEARCH_SEPARATORS = '[[:space:]_./-]+'
 _PL_FROM = 'ąćęłńóśźżĄĆĘŁŃÓŚŹŻ'
 _PL_TO = 'acelnoszzacelnoszz'
 
@@ -26,7 +30,7 @@ def _sql_normalize(expr):
 
 
 def _sql_compact(expr):
-    return Func(expr, Value(SEARCH_SEPARATORS), Value(''), Value('g'),
+    return Func(expr, Value(SQL_SEARCH_SEPARATORS), Value(''), Value('g'),
                 function='REGEXP_REPLACE', output_field=CharField())
 
 
