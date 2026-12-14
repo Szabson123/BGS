@@ -285,10 +285,31 @@ class BreakdownListSerializerFullHistory(serializers.ModelSerializer):
     reporter = UserSerializer(read_only=True)
     history = BreakdownMoveSerializer(many=True, read_only=True)
     additional = AdditionalEndingBreakdownInfoSerializer(read_only=True)
+    # Menu pod prawym przyciskiem w „Wszystkich awariach” – tylko właściciel warsztatu tej maszyny
+    can_delete = serializers.SerializerMethodField()
+    can_cancel = serializers.SerializerMethodField()
 
     class Meta:
         model = Breakdown
-        fields = ['id', 'machine', 'created_at', 'priority', 'reporter', 'description', 'history', 'additional']
+        fields = ['id', 'machine', 'created_at', 'priority', 'reporter', 'description', 'history', 'additional',
+                  'can_delete', 'can_cancel']
+
+    def _owned_workshops(self):
+        # Liczone raz na odpowiedź, nie dla każdego wiersza
+        if '_owned_workshops' not in self.context:
+            from .services import owned_workshop_ids
+            request = self.context.get('request')
+            self.context['_owned_workshops'] = owned_workshop_ids(request.user if request else None)
+        return self.context['_owned_workshops']
+
+    def get_can_delete(self, obj):
+        owned = self._owned_workshops()
+        return owned is None or obj.machine.workshop_id in owned
+
+    def get_can_cancel(self, obj):
+        # Jak u produkcji: tylko awaria, której naprawa jeszcze się nie zaczęła (sama historia RP)
+        return self.get_can_delete(obj) and all(
+            move.status == BreakdownMove.Status.REPORTED for move in obj.history.all())
 
 
 class BreakdownInfoToMovesSerializer(serializers.ModelSerializer):

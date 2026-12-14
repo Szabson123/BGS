@@ -44,14 +44,30 @@ def can_manage_reported_breakdown(user, breakdown) -> bool:
     return user.groups.filter(name__in=['ur_production_supervisor', 'ur_cordinator']).exists()
 
 
-@transaction.atomic
-def cancel_breakdown(breakdown_id, user):
-    """Usuwa jeszcze nierozpoczętą awarię i zapisuje jej snapshot."""
-    breakdown = Breakdown.objects.select_for_update().select_related('machine').get(pk=breakdown_id)
+def is_breakdown_workshop_owner(user, breakdown) -> bool:
+    """Właściciel warsztatu (ur_owner) zarządza awariami maszyn ze swoich warsztatów; superuser – wszystkimi."""
+    if not user or not user.is_authenticated:
+        return False
+    if user.is_superuser:
+        return True
+    workshop = breakdown.machine.workshop if breakdown.machine_id else None
+    return (workshop is not None and workshop.owner_id == user.id
+            and user.groups.filter(name='ur_owner').exists())
 
-    if breakdown.history.exclude(status=BreakdownMove.Status.REPORTED).exists():
-        raise ValidationError("Nie można anulować awarii, której naprawa została już rozpoczęta.")
 
+def owned_workshop_ids(user) -> set[int] | None:
+    """Warsztaty, których awarie użytkownik może usuwać; None = wszystkie (superuser)."""
+    if not user or not user.is_authenticated:
+        return set()
+    if user.is_superuser:
+        return None
+    if not user.groups.filter(name='ur_owner').exists():
+        return set()
+    from .models import Workshop
+    return set(Workshop.objects.filter(owner=user).values_list('id', flat=True))
+
+
+def _archive_and_delete(breakdown, user, action):
     history = [
         {
             "status": move.status,
@@ -71,9 +87,28 @@ def cancel_breakdown(breakdown_id, user):
         reported_at=breakdown.created_at,
         cancelled_by=user,
         history=history,
+        action=action,
     )
     breakdown.delete()
     return snapshot
+
+
+@transaction.atomic
+def cancel_breakdown(breakdown_id, user):
+    """Usuwa jeszcze nierozpoczętą awarię i zapisuje jej snapshot."""
+    breakdown = Breakdown.objects.select_for_update().select_related('machine').get(pk=breakdown_id)
+
+    if breakdown.history.exclude(status=BreakdownMove.Status.REPORTED).exists():
+        raise ValidationError("Nie można anulować awarii, której naprawa została już rozpoczęta.")
+    return _archive_and_delete(breakdown, user, CancelledBreakdownSnapshot.Action.CANCELLED)
+
+
+@transaction.atomic
+def delete_breakdown(breakdown_id, user):
+    """Właściciel warsztatu usuwa awarię w dowolnym stanie (także zakończoną). Stan z chwili usunięcia
+    zostaje w archiwum (CancelledBreakdownSnapshot, action=delete) – kto i kiedy usunął."""
+    breakdown = Breakdown.objects.select_for_update().select_related('machine').get(pk=breakdown_id)
+    return _archive_and_delete(breakdown, user, CancelledBreakdownSnapshot.Action.DELETED)
 
 
 @transaction.atomic

@@ -27,7 +27,7 @@ from .serializers import (BreakdownListSerializer, BreakdownCreateSerializer, Br
                           ProductionTeamSerializer, ProductionTeamTransferSerializer)
 from .services import (create_breakdown_with_initial_move, MoveBreakdownService, EndBreakdownService,
                        production_workers_visible_to, transfer_production_teams, can_manage_reported_breakdown,
-                       cancel_breakdown, append_breakdown_description, update_final_description,
+                       cancel_breakdown, delete_breakdown, is_breakdown_workshop_owner, append_breakdown_description, update_final_description,
                        append_repair_notes, set_high_priority)
 from .filters import BreakdownFilter, BreakdownMoveFilter
 from .mixins import WorkshopContextMixin, CurrentWorkshopMixin, CurrentDepartmentsMixin
@@ -258,15 +258,28 @@ class BreakdownCancelView(GenericAPIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request, breakdown_id):
-        breakdown = get_object_or_404(Breakdown, pk=breakdown_id)
-        if not can_manage_reported_breakdown(request.user, breakdown):
-            raise PermissionDenied("Awarię może anulować tylko zgłaszający lub mistrz produkcji.")
+        breakdown = get_object_or_404(Breakdown.objects.select_related('machine__workshop'), pk=breakdown_id)
+        if not (can_manage_reported_breakdown(request.user, breakdown)
+                or is_breakdown_workshop_owner(request.user, breakdown)):
+            raise PermissionDenied("Awarię może anulować tylko zgłaszający, mistrz produkcji lub właściciel warsztatu.")
 
         snapshot = cancel_breakdown(breakdown_id, request.user)
         return Response(
             {"detail": "Zgłoszenie zostało anulowane.", "snapshot_id": snapshot.id},
             status=status.HTTP_200_OK,
         )
+
+
+class BreakdownDeleteView(GenericAPIView):
+    """POST /ur/breakdowns/<id>/delete/ – właściciel warsztatu usuwa awarię (dowolny stan, nie da się cofnąć)."""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, breakdown_id):
+        breakdown = get_object_or_404(Breakdown.objects.select_related('machine__workshop'), pk=breakdown_id)
+        if not is_breakdown_workshop_owner(request.user, breakdown):
+            raise PermissionDenied("Awarię może usunąć tylko właściciel warsztatu.")
+        snapshot = delete_breakdown(breakdown_id, request.user)
+        return Response({"detail": "Awaria została usunięta.", "snapshot_id": snapshot.id}, status=status.HTTP_200_OK)
 
 
 class BreakdownFinalDescriptionView(GenericAPIView):

@@ -211,7 +211,13 @@ class Breakdown(BaseModel):
 # Komentarz -> anulowana awaria znika z systemu, a jej stan z chwili anulowania zostaje tutaj
 
 class CancelledBreakdownSnapshot(BaseModel):
+    class Action(models.TextChoices):
+        CANCELLED = 'cancel', 'Anulowana'
+        DELETED = 'delete', 'Usunięta'
+
     original_breakdown_id = models.PositiveIntegerField()
+    # Anulowanie (nierozpoczęta, zgłaszający/produkcja/właściciel) albo usunięcie (dowolna, właściciel warsztatu)
+    action = models.CharField(max_length=6, choices=Action.choices, default=Action.CANCELLED)
     machine = models.ForeignKey(Machine, on_delete=models.SET_NULL, null=True, blank=True, related_name='cancelled_breakdowns')
     machine_name = models.CharField(max_length=255)
     reporter = models.ForeignKey(CustomUser, on_delete=models.SET_NULL, null=True, blank=True, related_name='reported_cancelled_breakdowns')

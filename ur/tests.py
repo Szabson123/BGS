@@ -801,3 +801,67 @@ class ProductionManagerRoleTests(ProductionTeamTests):
         }, format='json')
         self.assertEqual(res.status_code, status.HTTP_201_CREATED, res.content)
         self.assertEqual(res.json()['source'], 'production')
+
+
+class WorkshopOwnerDeleteAndCancelTests(TestCase):
+    """Właściciel warsztatu (ur_owner): anuluje nierozpoczęte i usuwa dowolne awarie maszyn ze swoich warsztatów."""
+
+    def setUp(self):
+        self.client = APIClient()
+        owner_group, _ = Group.objects.get_or_create(name='ur_owner')
+        self.owner = CustomUser.objects.create_user(username='wlasciciel', password='x', is_active=True)
+        self.owner.groups.add(owner_group)
+        self.other_owner = CustomUser.objects.create_user(username='inny_wlasciciel', password='x', is_active=True)
+        self.other_owner.groups.add(owner_group)
+        self.worker = CustomUser.objects.create_user(username='zwykly', password='x', is_active=True)
+
+        self.workshop = Workshop.objects.create(name='Warsztat właściciela', owner=self.owner)
+        other_workshop = Workshop.objects.create(name='Cudzy warsztat', owner=self.other_owner)
+        CurrentWorkshop.objects.create(user=self.owner, workshop=self.workshop)
+        self.machine = Machine.objects.create(name='M-own', workshop=self.workshop)
+        self.foreign_machine = Machine.objects.create(name='M-obca', workshop=other_workshop)
+
+        self.reported = self.make(self.machine)
+        self.started = self.make(self.machine, BreakdownMove.Status.STARTED)
+        self.ended = self.make(self.machine, BreakdownMove.Status.STARTED, BreakdownMove.Status.ENDED)
+        self.foreign = self.make(self.foreign_machine)
+
+    def make(self, machine, *statuses):
+        bd = Breakdown.objects.create(machine=machine, reporter=self.worker, description='opis')
+        BreakdownMove.objects.create(breakdown=bd, status=BreakdownMove.Status.REPORTED, user=self.worker)
+        for st in statuses:
+            BreakdownMove.objects.create(breakdown=bd, status=st, user=self.worker)
+        return bd
+
+    def post(self, user, breakdown, action):
+        self.client.force_authenticate(user)
+        return self.client.post(f'/api/ur/breakdowns/{breakdown.pk}/{action}/', {}, format='json')
+
+    def test_owner_deletes_any_status_and_snapshot_is_kept(self):
+        for bd in (self.reported, self.started, self.ended):
+            self.assertEqual(self.post(self.owner, bd, 'delete').status_code, status.HTTP_200_OK)
+            self.assertFalse(Breakdown.objects.filter(pk=bd.pk).exists())
+            snap = CancelledBreakdownSnapshot.objects.get(original_breakdown_id=bd.pk)
+            self.assertEqual(snap.action, CancelledBreakdownSnapshot.Action.DELETED)
+            self.assertEqual(snap.cancelled_by, self.owner)
+
+    def test_owner_cannot_delete_in_foreign_workshop(self):
+        self.assertEqual(self.post(self.owner, self.foreign, 'delete').status_code, status.HTTP_403_FORBIDDEN)
+        self.assertTrue(Breakdown.objects.filter(pk=self.foreign.pk).exists())
+
+    def test_regular_user_and_reporter_cannot_delete(self):
+        self.assertEqual(self.post(self.worker, self.reported, 'delete').status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_owner_cancels_only_not_started(self):
+        self.assertEqual(self.post(self.owner, self.reported, 'cancel').status_code, status.HTTP_200_OK)
+        snap = CancelledBreakdownSnapshot.objects.get(original_breakdown_id=self.reported.pk)
+        self.assertEqual(snap.action, CancelledBreakdownSnapshot.Action.CANCELLED)
+        self.assertEqual(self.post(self.owner, self.started, 'cancel').status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.post(self.owner, self.foreign, 'cancel').status_code, status.HTTP_403_FORBIDDEN)
+
+    def test_report_rows_carry_permissions(self):
+        self.client.force_authenticate(self.owner)
+        rows = {b['id']: b for b in self.client.get('/api/ur/all-breakdowns-to-report/?no_pagination=true').json()}
+        self.assertEqual((rows[self.reported.pk]['can_delete'], rows[self.reported.pk]['can_cancel']), (True, True))
+        self.assertEqual((rows[self.started.pk]['can_delete'], rows[self.started.pk]['can_cancel']), (True, False))
+        self.assertEqual((rows[self.ended.pk]['can_delete'], rows[self.ended.pk]['can_cancel']), (True, False))

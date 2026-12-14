@@ -62,6 +62,7 @@ urlpatterns = [
     path('breakdowns/<int:breakdown_id>/update-notes/', BreakdownUpdateNotesView.as_view(), name='breakdown-update-notes'),
     path('update-notes/breakdown/', BreakdownUpdateNotesView.as_view(), name='breakdown-update-notes-body'),
     path('breakdowns/<int:breakdown_id>/cancel/', BreakdownCancelView.as_view(), name='breakdown-cancel'),
+    path('breakdowns/<int:breakdown_id>/delete/', BreakdownDeleteView.as_view(), name='breakdown-delete'),
     path('breakdowns/<int:breakdown_id>/append-description/', BreakdownAppendDescriptionView.as_view(), name='breakdown-append-description'),
     path('breakdowns/<int:breakdown_id>/set-high-priority/', BreakdownSetHighPriorityView.as_view(), name='breakdown-set-high-priority'),
     path('breakdowns/<int:breakdown_id>/final-description/', BreakdownFinalDescriptionView.as_view(), name='breakdown-final-description'),
