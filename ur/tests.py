@@ -403,6 +403,53 @@ class BreakdownReportDurationOrderingTests(TestCase):
         self.assertEqual(self._ids('&ordering=password'), [self.open_3h.id, self.ended_30m.id, self.ended_2h.id])
 
 
+class BreakdownReportSmartSearchTests(TestCase):
+    """„Szukaj” w Wszystkich awariach: słowa w dowolnej kolejności, w środku wyrazu, bez polskich znaków."""
+
+    def setUp(self):
+        self.client = APIClient()
+        prod_group, _ = Group.objects.get_or_create(name='ur_production')
+        self.worker = CustomUser.objects.create_user(username='prod_search', password='x', is_active=True,
+                                                     first_name='Łukasz', last_name='Wiśniewski')
+        self.worker.groups.add(prod_group)
+        dept = Department.objects.create(name='Montaż')
+        CurrentDepartment.objects.create(user=self.worker, department=dept)
+        fvt = Machine.objects.create(name='FVT 6', alias='Tester', sigip_num='SG-9911', department=dept)
+        press = Machine.objects.create(name='Wytłaczarka', department=dept)
+
+        self.leak = Breakdown.objects.create(machine=fvt, reporter=self.worker,
+                                             description='Wyciek oleju z siłownika pneumatycznego')
+        BreakdownMove.objects.create(breakdown=self.leak, status=BreakdownMove.Status.REPORTED, user=self.worker)
+        self.press = Breakdown.objects.create(machine=press, description='Nie startuje')
+        BreakdownMove.objects.create(breakdown=self.press, status=BreakdownMove.Status.ENDED, user=self.worker,
+                                     description='Wymieniono czujnik zbliżeniowy')
+
+    def _ids(self, search):
+        self.client.force_authenticate(self.worker)
+        res = self.client.get('/api/ur/all-breakdowns-to-report/', {'no_pagination': 'true', 'search': search})
+        self.assertEqual(res.status_code, status.HTTP_200_OK)
+        return sorted(b['id'] for b in res.json())
+
+    def test_words_in_any_order_and_middle_of_word(self):
+        self.assertEqual(self._ids('pneumat olej'), [self.leak.id])
+        self.assertEqual(self._ids('olej silown'), [self.leak.id])
+        self.assertEqual(self._ids('olej czujnik'), [])
+
+    def test_without_polish_characters(self):
+        self.assertEqual(self._ids('silownik'), [self.leak.id])
+        self.assertEqual(self._ids('wytlaczarka'), [self.press.id])
+        self.assertEqual(self._ids('zblizeniowy'), [self.press.id])
+
+    def test_machine_alias_sigip_and_compact_name(self):
+        self.assertEqual(self._ids('fvt6'), [self.leak.id])
+        self.assertEqual(self._ids('tester wyciek'), [self.leak.id])
+        self.assertEqual(self._ids('9911'), [self.leak.id])
+
+    def test_reporter_and_number(self):
+        self.assertEqual(self._ids('lukasz wisniew'), [self.leak.id])
+        self.assertEqual(self._ids(f'#{self.press.id}'), [self.press.id])
+
+
 class BreakdownCancelAndAppendTests(TestCase):
     def setUp(self):
         self.client = APIClient()
