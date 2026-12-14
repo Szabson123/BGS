@@ -11,7 +11,9 @@ DEBUG = os.getenv('DEBUG')
 
 AUTH_USER_MODEL = 'user.CustomUser'
 
-ALLOWED_HOSTS = []
+# Hosty po przecinku w .env, np. ALLOWED_HOSTS=10.140.113.13,127.0.0.1,localhost
+# (pusto lokalnie – przy DEBUG Django i tak wpuszcza localhost)
+ALLOWED_HOSTS = [h.strip() for h in os.getenv('ALLOWED_HOSTS', '').split(',') if h.strip()]
 
 INSTALLED_APPS = [
     'django.contrib.admin',
