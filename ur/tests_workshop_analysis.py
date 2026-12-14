@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from django.contrib.auth.models import Group
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.exceptions import ValidationError
@@ -15,6 +15,8 @@ from .workshop_analysis import PLANT_TZ, parse_period
 BASE = '/api/ur/workshop-analysis'
 
 
+# Dane testowe są liczone względem „teraz” – start systemu ma ich nie przycinać
+@override_settings(UR_ANALYSIS_START_DATE=None)
 class WorkshopAnalysisTestBase(TestCase):
     def setUp(self):
         self.client = APIClient()
@@ -131,6 +133,7 @@ class MachineRankingTests(WorkshopAnalysisTestBase):
         self.assertEqual(len(items), 1)
 
 
+@override_settings(UR_ANALYSIS_START_DATE=None)
 class ParsePeriodTests(TestCase):
     def test_custom_dates_are_whole_days_in_plant_time(self):
         now = datetime(2026, 12, 7, 12, tzinfo=PLANT_TZ)
@@ -146,6 +149,37 @@ class ParsePeriodTests(TestCase):
     def test_missing_second_date_is_rejected(self):
         with self.assertRaises(ValidationError):
             parse_period({'date_from': '2026-10-01'})
+
+
+
+@override_settings(UR_ANALYSIS_START_DATE='2026-12-01')
+class SystemStartPeriodTests(TestCase):
+    """Okres analizy nie sięga przed start systemu – inaczej „1 rok” przy 20 dniach danych zawyża MTBF."""
+    now = datetime(2026, 12, 14, 12, tzinfo=PLANT_TZ)
+    system_start = datetime(2026, 12, 1, tzinfo=PLANT_TZ)
+
+    def test_long_range_starts_at_system_start(self):
+        period = parse_period({'range': '1y'}, now=self.now)
+        self.assertEqual(period.start, self.system_start)
+        self.assertEqual(period.end, self.now)
+
+    def test_range_after_system_start_is_unchanged(self):
+        period = parse_period({'range': '7d'}, now=self.now)
+        self.assertEqual(period.start, self.now - timedelta(days=7))
+
+    def test_custom_range_is_clamped(self):
+        period = parse_period({'date_from': '2026-11-01', 'date_to': '2026-12-10'}, now=self.now)
+        self.assertEqual(period.start, self.system_start)
+        self.assertEqual(period.end, datetime(2026, 12, 11, tzinfo=PLANT_TZ))
+
+    def test_range_entirely_before_system_start_is_empty(self):
+        period = parse_period({'date_from': '2026-10-01', 'date_to': '2026-10-31'}, now=self.now)
+        self.assertEqual(period.start, period.end)
+
+    @override_settings(UR_ANALYSIS_START_DATE=None)
+    def test_no_setting_means_no_limit(self):
+        period = parse_period({'range': '1y'}, now=self.now)
+        self.assertEqual(period.start, self.now - timedelta(days=365))
 
 
 class MachineReliabilityTests(WorkshopAnalysisTestBase):

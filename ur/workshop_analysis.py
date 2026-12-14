@@ -3,6 +3,8 @@
 Okres: ?range=24h|7d|30d|1y albo ?date_from=RRRR-MM-DD&date_to=RRRR-MM-DD (oba dni włącznie, czas zakładu).
 Awaria należy do okresu, jeśli została zgłoszona w jego trakcie (created_at).
 Czas trwania = od zgłoszenia do zakończenia (ED); niezakończone liczone do chwili zapytania.
+Okres nie zaczyna się wcześniej niż start systemu (settings.UR_ANALYSIS_START_DATE): przed nim nie ma
+danych, więc np. „1 rok” przy 20 dniach historii zawyżałby MTBF i dostępność czasem bez zgłoszeń.
 """
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -11,6 +13,7 @@ from zoneinfo import ZoneInfo
 from django.db.models import (Avg, Case, Count, DateTimeField, DurationField, ExpressionWrapper, F, OuterRef, Q,
                               Subquery, Sum, Value, When, CharField)
 from django.db.models.functions import Coalesce
+from django.conf import settings
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
 
@@ -50,7 +53,28 @@ def _parse_date(value: str, field: str) -> date:
         raise ValidationError({field: 'Niepoprawna data, oczekiwany format RRRR-MM-DD.'})
 
 
+def system_start() -> datetime | None:
+    """Północ (czas zakładu) dnia startu systemu; None = bez ograniczenia."""
+    value = getattr(settings, 'UR_ANALYSIS_START_DATE', None)
+    if not value:
+        return None
+    day = value if isinstance(value, date) else date.fromisoformat(str(value))
+    return datetime.combine(day, time.min, tzinfo=PLANT_TZ)
+
+
+def _clamp_to_system_start(period: AnalysisPeriod) -> AnalysisPeriod:
+    start = system_start()
+    if start is None or period.start >= start:
+        return period
+    # Cały zakres sprzed startu systemu – pusty okres zamiast odwróconego
+    return AnalysisPeriod(start=min(start, period.end), end=period.end, now=period.now)
+
+
 def parse_period(params, now: datetime | None = None) -> AnalysisPeriod:
+    return _clamp_to_system_start(_parse_requested_period(params, now))
+
+
+def _parse_requested_period(params, now: datetime | None = None) -> AnalysisPeriod:
     now = now or timezone.now()
     date_from, date_to = params.get('date_from'), params.get('date_to')
 

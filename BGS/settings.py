@@ -127,6 +127,10 @@ SPECTACULAR_SETTINGS = {
 }
 
 
+# Start systemu UR (RRRR-MM-DD): analiza warsztatu nie liczy okresu sprzed tej daty (MTBF, dostępność).
+# Pusta wartość w .env wyłącza ograniczenie.
+UR_ANALYSIS_START_DATE = os.getenv('UR_ANALYSIS_START_DATE', '2026-12-01') or None
+
 EMAIL_BACKEND = os.getenv('EMAIL_BACKEND', 'django.core.mail.backends.smtp.EmailBackend')
 EMAIL_HOST = os.getenv('EMAIL_HOST', '')
 EMAIL_PORT = int(os.getenv('EMAIL_PORT', '25'))
