@@ -266,3 +266,53 @@ class WorkshopTrendTests(WorkshopAnalysisTestBase):
         self.assertEqual(data['granularity'], 'day')
         self.assertEqual(len(data['items']), 8)  # 7 dni wstecz to fragment pierwszego dnia + dzisiaj
         self.assertAlmostEqual(sum(i['downtime_minutes'] for i in data['items']), 455, delta=1)
+
+
+class MachineKpiTests(WorkshopAnalysisTestBase):
+    """Karta maszyny: MTBF/MTTR mają być identyczne jak w matrycy Analizy Warsztatu."""
+
+    def kpi(self, machine, date_from, date_to=None):
+        self.client.force_authenticate(self.owner)
+        params = {'date_from': date_from.isoformat(), 'date_to': (date_to or self.now + timedelta(hours=1)).isoformat()}
+        return self.client.get(f'/api/ur/machines/{machine.pk}/kpi/', params)
+
+    def test_same_numbers_as_workshop_matrix(self):
+        matrix = {i['machine_id']: i for i in self.get('machines/matrix').json()['items']}
+        for machine in (self.robot, self.feeder):
+            data = self.kpi(machine, self.now - timedelta(hours=24)).json()
+            row = matrix[machine.pk]
+            self.assertEqual(data['mtbf_hours'], row['mtbf_hours'])
+            self.assertEqual(data['mttr_minutes'], row['mttr_minutes'])
+            self.assertEqual(data['total_failures'], row['breakdown_count'])
+            self.assertEqual(data['downtime_hours'], row['downtime_hours'])
+
+    def test_robot_values(self):
+        data = self.kpi(self.robot, self.now - timedelta(hours=24)).json()
+        self.assertEqual(data['total_failures'], 3)
+        self.assertEqual(data['resolved_failures'], 2)
+        self.assertEqual(data['mttr_minutes'], 65.0)    # (10 + 120) / 2
+        self.assertEqual(data['downtime_hours'], 7.0)   # 2 h + otwarta 5 h (10 min w jej trakcie)
+        self.assertEqual(data['mtbf_hours'], round((24 - 7) / 3, 1))
+
+    def test_machine_without_failures_has_no_mtbf(self):
+        idle = Machine.objects.create(name='Nowa', workshop=self.workshop)
+        data = self.kpi(idle, self.now - timedelta(hours=24)).json()
+        self.assertEqual(data['total_failures'], 0)
+        self.assertIsNone(data['mtbf_hours'])
+        self.assertIsNone(data['mttr_minutes'])
+
+    def test_invalid_and_missing_dates(self):
+        self.client.force_authenticate(self.owner)
+        url = f'/api/ur/machines/{self.robot.pk}/kpi/'
+        self.assertEqual(self.client.get(url).status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.get(url, {'date_from': 'x', 'date_to': 'y'}).status_code,
+                         status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(self.client.get('/api/ur/machines/999999/kpi/', {
+            'date_from': self.now.isoformat(), 'date_to': self.now.isoformat()}).status_code,
+            status.HTTP_404_NOT_FOUND)
+
+    def test_period_starts_at_system_start(self):
+        with self.settings(UR_ANALYSIS_START_DATE=(self.now - timedelta(hours=4)).astimezone(PLANT_TZ).date()):
+            data = self.kpi(self.robot, self.now - timedelta(days=365)).json()
+        start = datetime.fromisoformat(data['date_from'].replace('Z', '+00:00'))
+        self.assertGreater(start, self.now - timedelta(days=2))

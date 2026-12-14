@@ -239,8 +239,12 @@ def machine_reliability(workshop, period: AnalysisPeriod):
     """
     if workshop is None:
         return []
+    return _reliability_items(Breakdown.objects.filter(machine__workshop=workshop), period)
 
-    rows = (_with_repair_times(Breakdown.objects.filter(machine__workshop=workshop, created_at__lt=period.end), period)
+
+def _reliability_items(breakdowns, period: AnalysisPeriod):
+    """Wspólne liczenie MTBF/MTTR dla matrycy warsztatu i karty pojedynczej maszyny – jedna definicja."""
+    rows = (_with_repair_times(breakdowns.filter(created_at__lt=period.end), period)
             .filter(Q(ended_at__isnull=True) | Q(ended_at__gt=period.start))
             .values('machine_id', 'machine__name', 'machine__alias', 'machine__line__name', 'created_at', 'ended_at'))
 
@@ -418,4 +422,48 @@ def workshop_trend(workshop, period: AnalysisPeriod):
             'wait_count': len(w),
             'downtime_minutes': round(downtime[i] / 60, 1),
         } for i, (start, w) in enumerate(zip(starts, waits))],
+    }
+
+
+# --- KPI pojedynczej maszyny (karta Analizy Maszyny) ------------------------------------------------
+
+def _parse_datetime(value: str, field: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    except ValueError:
+        raise ValidationError({field: 'Niepoprawna data, oczekiwany format ISO 8601.'})
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=PLANT_TZ)
+
+
+def parse_datetime_period(params, now: datetime | None = None) -> AnalysisPeriod:
+    """Dowolny przedział z godziną (?date_from=…&date_to=… w ISO 8601) – karta maszyny ma też 90 min i zmianę.
+    Koniec nie później niż teraz, początek nie wcześniej niż start systemu – jak w Analizie Warsztatu."""
+    now = now or timezone.now()
+    date_from, date_to = params.get('date_from'), params.get('date_to')
+    if not (date_from and date_to):
+        raise ValidationError({'date_from': 'Podaj obie daty: date_from i date_to.'})
+    start = _parse_datetime(date_from, 'date_from')
+    end = min(_parse_datetime(date_to, 'date_to'), now)
+    if start >= end:
+        raise ValidationError({'date_from': 'Data początkowa musi być wcześniejsza niż końcowa.'})
+    return _clamp_to_system_start(AnalysisPeriod(start=start, end=end, now=now))
+
+
+def machine_kpi(machine, period: AnalysisPeriod):
+    """MTBF/MTTR maszyny liczone tą samą funkcją co matryca warsztatu – liczby muszą się zgadzać.
+    Bez awarii w okresie MTBF jest nieokreślony (null), a nie „cały okres”."""
+    items = _reliability_items(Breakdown.objects.filter(machine=machine), period)
+    item = items[0] if items else None
+    return {
+        'machine_id': machine.id,
+        'machine_name': machine.name,
+        'phase_id': machine.phase_id,
+        'alias': machine.alias,
+        'sigip_num': machine.sigip_num,
+        'total_failures': item['breakdown_count'] if item else 0,
+        'resolved_failures': (item['breakdown_count'] - item['open_count']) if item else 0,
+        'mttr_minutes': item['mttr_minutes'] if item else None,
+        'mtbf_hours': item['mtbf_hours'] if item else None,
+        'downtime_hours': item['downtime_hours'] if item else 0.0,
+        'period_hours': period_hours(period),
     }

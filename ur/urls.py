@@ -8,7 +8,7 @@ from .priority_window_views import MachinePriorityWindowViewSet
 from .notifier_views import NotifierFeedView, WorkshopNotifierRegenerateView, WorkshopNotifierView
 from .workshop_analysis_views import (FailureCategoriesView, DurationBucketsView, MachineMttrRankingView,
                                       MachineDowntimeRankingView, MachineMtbfRankingView, MachineMatrixView,
-                                      WorkshopSummaryView, WorkshopTrendView)
+                                      WorkshopSummaryView, WorkshopTrendView, MachineKpiView)
 
 router = DefaultRouter()
 
@@ -53,6 +53,7 @@ urlpatterns = [
     path('workshop-analysis/machines/matrix/', MachineMatrixView.as_view(), name='workshop-analysis-machines-matrix'),
     path('workshop-analysis/summary/', WorkshopSummaryView.as_view(), name='workshop-analysis-summary'),
     path('workshop-analysis/trend/', WorkshopTrendView.as_view(), name='workshop-analysis-trend'),
+    path('machines/<int:machine_id>/kpi/', MachineKpiView.as_view(), name='machine-kpi'),
 
     path('', include(router.urls)),
     path('create/breakdown/', BreakdownCreateView.as_view(), name='craete-break-down'),

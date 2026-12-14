@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -7,7 +8,7 @@ from .mixins import CurrentWorkshopMixin
 from .permissions import CanViewWorkshopAnalysis
 from .workshop_analysis import (analysis_breakdowns, category_pareto, duration_buckets, machine_reliability,
                                 machine_stats, parse_period, period_hours, serialize_machine_row,
-                                workshop_summary, workshop_trend)
+                                workshop_summary, workshop_trend, machine_kpi, parse_datetime_period)
 
 DEFAULT_MACHINE_LIMIT = 10
 MAX_MACHINE_LIMIT = 50
@@ -127,3 +128,17 @@ class WorkshopSummaryView(WorkshopPeriodView):
 class WorkshopTrendView(WorkshopPeriodView):
     """GET /ur/workshop-analysis/trend/ – czas oczekiwania na technika i przestój per godzina/dzień."""
     compute = workshop_trend
+
+
+class MachineKpiView(APIView):
+    """GET /ur/machines/<id>/kpi/?date_from=…&date_to=… – MTBF/MTTR karty maszyny.
+
+    Ta sama definicja co matryca w Analizie Warsztatu (wcześniej liczył to osobno mikroserwis).
+    Dostęp jak do historii awarii maszyny (breakdown-to-machine): każdy zalogowany."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, machine_id):
+        from .models import Machine
+        machine = get_object_or_404(Machine, pk=machine_id)
+        period = parse_datetime_period(request.query_params)
+        return Response({'date_from': period.start, 'date_to': period.end, **machine_kpi(machine, period)})
