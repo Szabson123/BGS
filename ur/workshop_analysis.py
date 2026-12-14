@@ -6,6 +6,7 @@ Czas trwania = od zgłoszenia do zakończenia (ED); niezakończone liczone do ch
 Okres nie zaczyna się wcześniej niż start systemu (settings.UR_ANALYSIS_START_DATE): przed nim nie ma
 danych, więc np. „1 rok” przy 20 dniach historii zawyżałby MTBF i dostępność czasem bez zgłoszeń.
 """
+from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -283,3 +284,138 @@ def machine_reliability(workshop, period: AnalysisPeriod):
 
 def period_hours(period: AnalysisPeriod) -> float:
     return round((period.end - period.start).total_seconds() / 3600, 1)
+
+
+# --- Podsumowanie (kafelki KPI) i trendy -----------------------------------------------------------
+
+# Okres do tylu godzin pokazujemy w trendach godzinowo, dłuższy – dziennie
+HOURLY_TREND_MAX_HOURS = 48
+MAX_TREND_BUCKETS = 400
+
+
+def _downtime_intervals(workshop, period: AnalysisPeriod) -> dict[int, list[tuple[datetime, datetime]]]:
+    """Przestoje per maszyna przycięte do okresu i scalone (dwie awarie naraz na maszynie = jeden postój).
+    Liczą się też awarie zgłoszone przed okresem, jeśli trwały w jego trakcie – jak przy MTBF."""
+    rows = (_with_repair_times(Breakdown.objects.filter(machine__workshop=workshop, created_at__lt=period.end), period)
+            .filter(Q(ended_at__isnull=True) | Q(ended_at__gt=period.start))
+            .values_list('machine_id', 'created_at', 'ended_at'))
+    raw: dict[int, list] = {}
+    for machine_id, created_at, ended_at in rows:
+        start, end = max(created_at, period.start), min(ended_at or period.now, period.end)
+        if end > start:
+            raw.setdefault(machine_id, []).append((start, end))
+
+    merged = {}
+    for machine_id, intervals in raw.items():
+        out = []
+        for start, end in sorted(intervals):
+            if out and start <= out[-1][1]:
+                out[-1] = (out[-1][0], max(out[-1][1], end))
+            else:
+                out.append((start, end))
+        merged[machine_id] = out
+    return merged
+
+
+def workshop_summary(workshop, period: AnalysisPeriod):
+    """Kafelki KPI: awarie w okresie, w toku teraz, przestój, MTTR, udział mikroprzestojów, dostępność."""
+    if workshop is None:
+        return {'total_count': 0, 'open_count': 0, 'downtime_hours': 0.0, 'mttr_minutes': None,
+                'micro_percentage': 0.0, 'availability_percentage': None, 'machine_count': 0}
+
+    qs = analysis_breakdowns(workshop, period)
+    total = qs.count()
+    mttr = qs.filter(ended_at__isnull=False).aggregate(avg=Avg('duration'))['avg']
+    micro = qs.filter(duration__lte=DURATION_BUCKETS[0][1]).count()
+    # „W toku” to stan bieżący warsztatu, niezależnie od wybranego okresu
+    open_now = (_with_repair_times(Breakdown.objects.filter(machine__workshop=workshop), period)
+                .filter(ended_at__isnull=True).count())
+
+    downtime_seconds = sum((end - start).total_seconds()
+                           for intervals in _downtime_intervals(workshop, period).values()
+                           for start, end in intervals)
+    machine_count = workshop.machines.count()
+    capacity_seconds = machine_count * (period.end - period.start).total_seconds()
+    availability = (round(max(0.0, 100 * (1 - downtime_seconds / capacity_seconds)), 1)
+                    if capacity_seconds > 0 else None)
+
+    return {
+        'total_count': total,
+        'open_count': open_now,
+        'downtime_hours': round(downtime_seconds / 3600, 1),
+        'mttr_minutes': minutes(mttr) if mttr is not None else None,
+        'micro_percentage': percentage(micro, total),
+        'availability_percentage': availability,
+        'machine_count': machine_count,
+    }
+
+
+def _trend_buckets(period: AnalysisPeriod) -> tuple[str, list[datetime]]:
+    """Początki przedziałów trendu w czasie zakładu: pełne godziny albo północe, od początku okresu."""
+    hourly = (period.end - period.start) <= timedelta(hours=HOURLY_TREND_MAX_HOURS)
+    local_start = period.start.astimezone(PLANT_TZ)
+    starts = []
+    if hourly:
+        current = local_start.replace(minute=0, second=0, microsecond=0)
+        while current < period.end and len(starts) < MAX_TREND_BUCKETS:
+            starts.append(current)
+            current = (current + timedelta(hours=1)).astimezone(PLANT_TZ)
+    else:
+        day = local_start.date()
+        while len(starts) < MAX_TREND_BUCKETS:
+            current = datetime.combine(day, time.min, tzinfo=PLANT_TZ)  # zmiana czasu: zawsze północ lokalna
+            if current >= period.end:
+                break
+            starts.append(current)
+            day += timedelta(days=1)
+    return ('hour' if hourly else 'day'), starts
+
+
+def workshop_trend(workshop, period: AnalysisPeriod):
+    """Trend per godzina/dzień: średni czas oczekiwania na technika i przestój.
+
+    Oczekiwanie = od zgłoszenia do pierwszej reakcji technika (rozpoczęcie naprawy albo zakończenie),
+    przypisane do przedziału zgłoszenia; awarie bez reakcji nie wchodzą do średniej.
+    Przestój = przestoje maszyn (przycięte, scalone per maszyna) rozłożone na przedziały."""
+    granularity, starts = _trend_buckets(period)
+    if not starts:
+        return {'granularity': granularity, 'items': []}
+    bounds = starts[1:] + [period.end]
+    downtime = [0.0] * len(starts)
+    waits: list[list[float]] = [[] for _ in starts]
+
+    def bucket_index(moment):
+        return max(0, bisect_right(starts, moment) - 1)
+
+    if workshop is not None:
+        for intervals in _downtime_intervals(workshop, period).values():
+            for start, end in intervals:
+                i = bucket_index(start)
+                while i < len(starts) and starts[i] < end:
+                    overlap = (min(end, bounds[i]) - max(start, starts[i])).total_seconds()
+                    if overlap > 0:
+                        downtime[i] += overlap
+                    i += 1
+
+        first_reaction = (BreakdownMove.objects
+                          .filter(breakdown=OuterRef('pk'),
+                                  status__in=[BreakdownMove.Status.STARTED, BreakdownMove.Status.ENDED])
+                          .order_by('created_at')
+                          .values('created_at')[:1])
+        rows = (Breakdown.objects
+                .filter(machine__workshop=workshop, created_at__gte=period.start, created_at__lt=period.end)
+                .annotate(reacted_at=Subquery(first_reaction, output_field=DateTimeField()))
+                .filter(reacted_at__isnull=False)
+                .values_list('created_at', 'reacted_at'))
+        for created_at, reacted_at in rows:
+            waits[bucket_index(created_at)].append(max(0.0, (reacted_at - created_at).total_seconds() / 60))
+
+    return {
+        'granularity': granularity,
+        'items': [{
+            'start': start,
+            'wait_minutes': round(sum(w) / len(w), 1) if w else None,
+            'wait_count': len(w),
+            'downtime_minutes': round(downtime[i] / 60, 1),
+        } for i, (start, w) in enumerate(zip(starts, waits))],
+    }

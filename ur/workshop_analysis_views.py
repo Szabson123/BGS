@@ -6,7 +6,8 @@ from rest_framework.views import APIView
 from .mixins import CurrentWorkshopMixin
 from .permissions import CanViewWorkshopAnalysis
 from .workshop_analysis import (analysis_breakdowns, category_pareto, duration_buckets, machine_reliability,
-                                machine_stats, parse_period, period_hours, serialize_machine_row)
+                                machine_stats, parse_period, period_hours, serialize_machine_row,
+                                workshop_summary, workshop_trend)
 
 DEFAULT_MACHINE_LIMIT = 10
 MAX_MACHINE_LIMIT = 50
@@ -102,3 +103,27 @@ class MachineMatrixView(MachineReliabilityView):
     def select(self, items, request):
         items.sort(key=lambda i: i['name'])
         return items
+
+
+class WorkshopPeriodView(CurrentWorkshopMixin, APIView):
+    """Baza dla podsumowania i trendów – liczą przestój przycięty do okresu, jak MTBF."""
+    permission_classes = [IsAuthenticated, CanViewWorkshopAnalysis]
+    compute = None
+
+    def get(self, request):
+        period = parse_period(request.query_params)
+        return Response({
+            'date_from': period.start,
+            'date_to': period.end,
+            **type(self).compute(self.get_workshop(), period),
+        })
+
+
+class WorkshopSummaryView(WorkshopPeriodView):
+    """GET /ur/workshop-analysis/summary/ – kafelki KPI (awarie, w toku, przestój, MTTR, mikroprzestoje, dostępność)."""
+    compute = workshop_summary
+
+
+class WorkshopTrendView(WorkshopPeriodView):
+    """GET /ur/workshop-analysis/trend/ – czas oczekiwania na technika i przestój per godzina/dzień."""
+    compute = workshop_trend

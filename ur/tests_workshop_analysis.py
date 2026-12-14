@@ -221,3 +221,48 @@ class MachineReliabilityTests(WorkshopAnalysisTestBase):
     def test_mtbf_ranking_shortest_first(self):
         items = self.get('machines/mtbf').json()['items']
         self.assertEqual([i['machine_id'] for i in items], [self.robot.id, self.feeder.id])
+
+
+class WorkshopSummaryTests(WorkshopAnalysisTestBase):
+    """Kafelki KPI. Dane bazowe (24h): robot 10 min + 2 h + otwarta od 5 h, podajnik 30 min."""
+
+    def test_summary_kpis(self):
+        data = self.get('summary').json()
+        self.assertEqual(data['total_count'], 4)
+        self.assertEqual(data['open_count'], 1)                 # stan bieżący warsztatu
+        self.assertAlmostEqual(data['mttr_minutes'], 53.3, places=1)   # (10 + 120 + 30) / 3
+        self.assertEqual(data['micro_percentage'], 25.0)        # 1 z 4 awarii ≤ 20 min
+        # robot: 2 h + 5 h (awaria 10 min mieści się w otwartej) ; podajnik: 0,5 h
+        self.assertAlmostEqual(data['downtime_hours'], 7.5, places=1)
+        self.assertEqual(data['machine_count'], 2)
+        self.assertAlmostEqual(data['availability_percentage'], 84.4, places=1)  # 1 − 7,5 / (2 × 24)
+
+    def test_user_without_workshop_gets_zeros(self):
+        CurrentWorkshop.objects.filter(user=self.owner).delete()
+        data = self.get('summary', user=CustomUser.objects.get(pk=self.owner.pk)).json()
+        self.assertEqual(data['total_count'], 0)
+        self.assertIsNone(data['availability_percentage'])
+
+
+class WorkshopTrendTests(WorkshopAnalysisTestBase):
+    def test_hourly_trend_for_24h(self):
+        data = self.get('trend').json()
+        self.assertEqual(data['granularity'], 'hour')
+        self.assertIn(len(data['items']), (24, 25))
+        self.assertAlmostEqual(sum(i['downtime_minutes'] for i in data['items']), 450, delta=1)
+        # brak ST – reakcją technika jest zakończenie: 10, 120 i 30 min; otwarta bez reakcji nie wchodzi
+        waits = sorted(i['wait_minutes'] for i in data['items'] if i['wait_count'])
+        self.assertEqual(waits, [10.0, 30.0, 120.0])
+
+    def test_wait_is_measured_to_repair_start(self):
+        bd = self.breakdown(self.feeder, timedelta(hours=1), timedelta(minutes=40))
+        move = BreakdownMove.objects.create(breakdown=bd, status=BreakdownMove.Status.STARTED)
+        BreakdownMove.objects.filter(pk=move.pk).update(created_at=self.now - timedelta(minutes=53))
+        waits = [i['wait_minutes'] for i in self.get('trend').json()['items'] if i['wait_count']]
+        self.assertIn(7.0, waits)
+
+    def test_daily_trend_for_7d(self):
+        data = self.get('trend', '?range=7d').json()
+        self.assertEqual(data['granularity'], 'day')
+        self.assertEqual(len(data['items']), 8)  # 7 dni wstecz to fragment pierwszego dnia + dzisiaj
+        self.assertAlmostEqual(sum(i['downtime_minutes'] for i in data['items']), 455, delta=1)
