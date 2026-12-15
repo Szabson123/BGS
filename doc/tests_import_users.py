@@ -229,3 +229,15 @@ class ImportProductionRolesTests(TestCase):
         self.assertEqual(user_doc_groups(worker), set())
         run({'EHS': ['anna.lis@firma.pl']}, '--apply', '--no-operators')
         self.assertEqual(user_doc_groups(worker), set())
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ImportOperatorsInTestModeTests(TestCase):
+    def test_test_mode_lists_operators_without_saving(self):
+        worker = make_user('jaope', 'ur_production')
+        User.objects.filter(pk=worker.pk).update(first_name='Jan', last_name='Ope')
+        output = run({'EHS': ['anna.lis@firma.pl']}, '--test-to', 'tester@firma.pl')
+        self.assertIn('Operator produkcji (bez maila) – do dopisania: 1', output)
+        self.assertIn('jaope', output)
+        self.assertEqual(user_doc_groups(worker), set())
+        self.assertEqual([m.to for m in mail.outbox], [['tester@firma.pl']])

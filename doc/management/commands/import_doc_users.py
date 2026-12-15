@@ -173,7 +173,7 @@ class Command(BaseCommand):
                 transaction.set_rollback(True)
 
         if test_to:
-            return self.send_test(people, test_to, options['test_limit'])
+            return self.send_test(people, test_to, options['test_limit'], operators)
 
         will_mail = apply and not options['no_mail']
         if will_mail and not mail_enabled():
@@ -325,7 +325,7 @@ class Command(BaseCommand):
         except Exception as exc:  # noqa: BLE001 – konto zostaje, błąd do raportu (można --resend)
             return f'BŁĄD: {exc}'
 
-    def send_test(self, people: list[Person], test_to: str, limit: int | None) -> None:
+    def send_test(self, people: list[Person], test_to: str, limit: int | None, operators: list) -> None:
         """Maile z listy tylko na adres testowy; przy limicie najpierw po jednym z każdego rodzaju."""
         candidates = [person for person in people if person.send_mail]
         if limit is not None:
@@ -340,6 +340,7 @@ class Command(BaseCommand):
             person.mail_result = self.deliver(f"[TEST → {person.email}] {person.subject}", person.body, test_to,
                                               f'test → {test_to}')
         self.report(people)
+        self.report_operators(operators, apply=False)
         self.stdout.write(self.style.WARNING(
             f"\nTEST – nic nie zapisano; {len(candidates)} mail(i) wysłano tylko na {test_to}, nikt z listy nic nie dostał."))
 
