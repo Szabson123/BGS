@@ -184,3 +184,41 @@ class ImportDocUsersCcTests(TestCase):
     def test_test_mode_never_adds_cc(self):
         run({'EHS': ['jan.kowalski@firma.pl']}, '--test-to', 'tester@firma.pl')
         self.assertEqual(mail.outbox[0].cc, [])
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ImportProductionRolesTests(TestCase):
+    """PRODUCTION: role DOC według ról produkcji w UR; konta ur_production – Operator produkcji bez maila."""
+
+    def make(self, username, first, last, *groups):
+        user = make_user(username, *groups)
+        User.objects.filter(pk=user.pk).update(first_name=first, last_name=last, is_in_change_password=False)
+        return user
+
+    def test_supervisor_becomes_manager_and_shift_leader_member(self):
+        supervisor = self.make('adsup', 'Adam', 'Sup', 'ur_production_supervisor')
+        shift = self.make('ewzmi', 'Ewa', 'Zmi', 'ur_production_manager', 'ur_production')
+        run({'PRODUCTION': ['adam.sup@firma.pl', 'ewa.zmi@firma.pl']}, '--apply')
+        self.assertEqual(user_doc_groups(supervisor), {'doc_production_manager'})
+        self.assertEqual(user_doc_groups(shift), {'doc_production'})
+        bodies = {m.to[0]: m.body for m in mail.outbox}
+        self.assertIn('Sekcje: Production Manager', bodies['adam.sup@firma.pl'])
+        self.assertIn('Jako Production Manager', bodies['adam.sup@firma.pl'])
+        self.assertIn('Jako zmianowy możesz też zaakceptować', bodies['ewa.zmi@firma.pl'])
+
+    def test_production_workers_get_operator_role_without_mail(self):
+        worker = self.make('jaope', 'Jan', 'Ope', 'ur_production')
+        listed = self.make('anlis', 'Anna', 'Lis', 'ur_production')
+        output = run({'PRODUCTION': ['anna.lis@firma.pl']}, '--apply')
+        self.assertEqual(user_doc_groups(worker), {'doc_production_operator'})
+        self.assertEqual(user_doc_groups(listed), {'doc_production'})
+        self.assertIn('Operator produkcji (bez maila) – dopisano: 1', output)
+        self.assertEqual([m.to for m in mail.outbox], [['anna.lis@firma.pl']])
+
+    def test_preview_and_no_operators_option(self):
+        worker = self.make('jaope', 'Jan', 'Ope', 'ur_production')
+        output = run({'EHS': ['anna.lis@firma.pl']})
+        self.assertIn('do dopisania: 1', output)
+        self.assertEqual(user_doc_groups(worker), set())
+        run({'EHS': ['anna.lis@firma.pl']}, '--apply', '--no-operators')
+        self.assertEqual(user_doc_groups(worker), set())

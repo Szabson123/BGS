@@ -15,6 +15,11 @@ Dla każdej osoby:
 Mail idzie osobno do każdej osoby (ma jej login), od razu – bez wątku w tle. Osoba, która już ma wszystkie
 grupy, jest pomijana i nie dostaje drugiego maila (chyba że --resend).
 
+PRODUCTION a role z UR: supervisor produkcji (ur_production_supervisor) dostaje Production Manager,
+zmianowy (ur_production_manager) i pozostali – sekcję Production (zmianowy może akceptować kroki swojego
+supervisora). Dodatkowo każde konto z ur_production dostaje po cichu (bez maila) rolę Operator produkcji
+– chyba że --no-operators.
+
 Bez --apply: podgląd – nic nie jest zapisywane ani wysyłane.
 
 Test maili (nic nie jest zapisywane, nikt z listy nic nie dostaje – wszystko idzie tylko na podany adres):
@@ -37,7 +42,8 @@ from django.core.validators import validate_email
 from django.db import transaction
 
 from BGS.mailing import mail_enabled
-from doc.roles import DOC_SECTIONS, set_user_doc_groups, user_doc_groups
+from doc.roles import (ALL_DOC_GROUPS, PRODUCTION_GROUPS, ROLE_EXTERNAL, ROLE_PRODUCTION_OPERATOR,
+                       set_user_doc_groups, user_doc_groups)
 from user.services import generate_unique_username
 
 User = get_user_model()
@@ -56,6 +62,15 @@ SECTION_KEYS = {
     'ENGINEERING / TESTING / LL': 'doc_engineering',
     'PRODUCTION': 'doc_production',
 }
+
+UR_PRODUCTION = 'ur_production'
+UR_SUPERVISOR = 'ur_production_supervisor'
+UR_SHIFT_LEADER = 'ur_production_manager'
+
+
+def group_labels(groups) -> str:
+    return ', '.join(ALL_DOC_GROUPS.get(group, group) for group in groups)
+
 
 # Litery, których NFKD nie rozkłada na literę + ogonek
 EXTRA_FOLD = str.maketrans({'ł': 'l', 'Ł': 'L', 'ø': 'o', 'Ø': 'O', 'ß': 'ss'})
@@ -98,7 +113,7 @@ class Person:
     mail_result: str = ''
     subject: str = ''
     body: str = ''
-    variant: tuple = ()       # rodzaj maila: (nowe konto, ma UR, produkcja) – do --test-limit
+    variant: tuple = ()       # rodzaj maila (nowe konto, UR, produkcja, supervisor, zmianowy) – do --test-limit
     added: list[str] = field(default_factory=list)
 
 
@@ -116,6 +131,8 @@ class Command(BaseCommand):
         parser.add_argument('--cc', metavar='EMAIL', default=DEFAULT_CC,
                             help=f'DW każdego maila powitalnego (domyślnie {DEFAULT_CC})')
         parser.add_argument('--no-cc', action='store_true', help='Maile powitalne bez DW')
+        parser.add_argument('--no-operators', action='store_true',
+                            help='Nie dopisuj roli Operator produkcji kontom z ur_production')
         parser.add_argument('--test-limit', type=int, metavar='N',
                             help='Test: najwyżej N maili, najpierw po jednym z każdego rodzaju')
 
@@ -131,13 +148,23 @@ class Command(BaseCommand):
         elif options['test_limit'] is not None:
             raise CommandError('--test-limit działa tylko z --test-to.')
 
+        self.cc = '' if options['no_cc'] else (options['cc'] or '').strip()
+        if self.cc:
+            try:
+                validate_email(self.cc)
+            except ValidationError as exc:
+                raise CommandError(f"--cc: niepoprawny adres „{self.cc}”.") from exc
+
         people = self.parse(options['data'])
         apply = options['apply']
+        operators: list = []
 
         with transaction.atomic():
             for person in people:
                 # Test pokazuje mail każdej osoby, także tej, która już ma wszystkie grupy
                 self.process(person, resend=options['resend'] or bool(test_to))
+            if not options['no_operators']:
+                operators = self.add_production_operators()
             # Treść budujemy przed ewentualnym wycofaniem – login i grupy są wtedy takie, jak po zapisie
             for person in people:
                 if person.send_mail:
@@ -147,13 +174,6 @@ class Command(BaseCommand):
 
         if test_to:
             return self.send_test(people, test_to, options['test_limit'])
-
-        self.cc = '' if options['no_cc'] else (options['cc'] or '').strip()
-        if self.cc:
-            try:
-                validate_email(self.cc)
-            except ValidationError as exc:
-                raise CommandError(f"--cc: niepoprawny adres „{self.cc}”.") from exc
 
         will_mail = apply and not options['no_mail']
         if will_mail and not mail_enabled():
@@ -165,6 +185,7 @@ class Command(BaseCommand):
             person.mail_result = self.send(person) if will_mail else 'do wysłania'
 
         self.report(people)
+        self.report_operators(operators, apply)
         if not apply:
             self.stdout.write(self.style.WARNING('\nPODGLĄD – nic nie zapisano ani nie wysłano. Dodaj --apply.'))
 
@@ -236,6 +257,7 @@ class Command(BaseCommand):
                         is_in_change_password=True,
                     )
                     person.status = 'nowe'
+                self.map_production_role(person, user)
                 current = user_doc_groups(user)
                 person.added = [section for section in person.sections if section not in current]
                 set_user_doc_groups(user, current | set(person.sections))
@@ -243,13 +265,45 @@ class Command(BaseCommand):
                     user.email = person.email
                     user.save(update_fields=['email'])
                 elif user.email.lower() != person.email:
-                    person.detail = f"w bazie inny email: {user.email} (mail idzie na adres z listy)"
+                    note = f"w bazie inny email: {user.email} (mail idzie na adres z listy)"
+                    person.detail = f"{person.detail}; {note}" if person.detail else note
                 if not person.status:
                     person.status = 'dopisano' if person.added else 'bez zmian'
                 person.user = user
                 person.send_mail = person.status != 'bez zmian' or resend
         except ValueError as exc:
             person.status, person.detail = 'błąd', str(exc)
+
+    def map_production_role(self, person: Person, user) -> None:
+        """PRODUCTION: supervisor produkcji z UR zostaje managerem sekcji (Production Manager)."""
+        if 'doc_production' not in person.sections:
+            return
+        if user.groups.filter(name=UR_SUPERVISOR).exists():
+            person.sections = ['doc_production_manager' if s == 'doc_production' else s for s in person.sections]
+            person.detail = (person.detail + '; ' if person.detail else '') + 'supervisor UR → Production Manager'
+        elif user.groups.filter(name=UR_SHIFT_LEADER).exists():
+            person.detail = (person.detail + '; ' if person.detail else '') + 'zmianowy UR → Production'
+
+    def add_production_operators(self) -> list:
+        """Konta z ur_production bez roli produkcji w DOC dostają Operatora produkcji – bez maila."""
+        added = []
+        candidates = (User.objects.filter(groups__name=UR_PRODUCTION).distinct()
+                      .prefetch_related('groups').order_by('last_name', 'first_name'))
+        for user in candidates:
+            current = user_doc_groups(user)
+            if current & set(PRODUCTION_GROUPS) or ROLE_EXTERNAL in current:
+                continue
+            set_user_doc_groups(user, current | {ROLE_PRODUCTION_OPERATOR})
+            added.append(user)
+        return added
+
+    def report_operators(self, operators: list, apply: bool) -> None:
+        if not operators:
+            return
+        verb = 'dopisano' if apply else 'do dopisania'
+        self.stdout.write(f"\nOperator produkcji (bez maila) – {verb}: {len(operators)}")
+        for user in operators:
+            self.stdout.write(f"    {user.username:<14} {user.first_name} {user.last_name}")
 
     # --- Maile ----------------------------------------------------------------------
 
@@ -285,10 +339,12 @@ class Command(BaseCommand):
 
     def mail_content(self, person: Person) -> tuple[str, str, tuple]:
         user = person.user
-        sections = ', '.join(DOC_SECTIONS.get(section, section) for section in person.sections)
+        sections = group_labels(person.sections)
         groups = set(user.groups.values_list('name', flat=True))
         has_ur = any(name.startswith('ur_') for name in groups)
-        production = 'doc_production' in groups
+        production = bool(groups & set(PRODUCTION_GROUPS))
+        shift_leader = {UR_SHIFT_LEADER, 'doc_production'} <= groups
+        supervisor = 'doc_production_manager' in groups
         link = f"{BGS_URL}/login"
 
         lines = [f"Dzień dobry {user.first_name},", '']
@@ -331,6 +387,14 @@ class Command(BaseCommand):
             '• Do akceptacji - instrukcje, które czekają na Twoją decyzję. Otwórz PDF, sprawdź i kliknij',
             '  „Zaakceptuj” albo „Odrzuć…” (podaj powód; możesz dołączyć np. zrzut ekranu z uwagami).',
             '• Przekieruj - jeśli instrukcja nie jest do Ciebie, przekaż ją innej osobie z Twojej sekcji.',
+        ]
+        if supervisor:
+            lines.append('• Jako Production Manager widzisz wszystkie instrukcje Production do akceptacji - możesz'
+                         ' zdecydować sam albo wskazać osobę.')
+        if shift_leader:
+            lines.append('• Jako zmianowy możesz też zaakceptować instrukcje przypisane Twojemu supervisorowi -'
+                         ' dostaniesz o nich mail.')
+        lines += [
             '• Dzwonek (prawy górny róg) - powiadomienia: co czeka na Ciebie, co zostało zatwierdzone lub odrzucone.',
             '• Instrukcje - instrukcje, które już zaakceptowałeś.',
             '• Dokumentacja - aktualne, zatwierdzone instrukcje dla stanowisk.',
@@ -354,7 +418,7 @@ class Command(BaseCommand):
             '-',
             'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.',
         ]
-        return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production)
+        return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production, supervisor, shift_leader)
 
     # --- Raport ---------------------------------------------------------------------
 
@@ -362,7 +426,7 @@ class Command(BaseCommand):
         style = {'nowe': self.style.SUCCESS, 'dopisano': self.style.SUCCESS, 'błąd': self.style.ERROR}
         for person in people:
             login = person.user.username if person.user else '–'
-            sections = ', '.join(DOC_SECTIONS.get(s, s) for s in person.sections)
+            sections = group_labels(person.sections)
             line = f"{person.email:<40} {login:<14} {person.status:<10} {sections}"
             if person.detail:
                 line += f"  – {person.detail}"

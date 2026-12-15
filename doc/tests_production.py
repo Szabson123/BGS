@@ -183,3 +183,67 @@ class SharedDepartmentTests(APITestCase):
 
     def test_document_keeps_working_with_shared_department(self):
         self.assertEqual(Document._meta.get_field('department').related_model, Department)
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA, EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ShiftLeaderTests(APITestCase):
+    """Krok Production przypisany supervisorowi – może go rozpatrzyć też zmianowy z jego zespołu UR."""
+    setUp_base = base.DocApiTests.setUp
+    upload = base.DocApiTests.upload
+    create_document = base.DocApiTests.create_document
+    decide = base.DocApiTests.decide
+
+    def setUp(self):
+        from ur.models import ProductionTeam
+        self.setUp_base()
+        self.supervisor = make_user('superv', 'ur_production_supervisor', 'doc_production_manager')
+        self.shift = make_user('zmianowy', 'ur_production_manager', 'ur_production', 'doc_production')
+        self.other_shift = make_user('obcyzmian', 'ur_production_manager', 'doc_production')
+        self.no_doc_shift = make_user('bezdoc', 'ur_production_manager')
+        User.objects.filter(pk=self.supervisor.pk).update(first_name='Adam', last_name='Supervisor')
+        for user in (self.supervisor, self.shift, self.other_shift):
+            User.objects.filter(pk=user.pk).update(email=f'{user.username}@bgs.test')
+        team = ProductionTeam.objects.create(name='Zmiana A')
+        team.supervisors.add(self.supervisor)
+        team.members.add(self.shift, self.no_doc_shift)
+        ProductionTeam.objects.create(name='Zmiana B').members.add(self.other_shift)
+        patcher = mock.patch('BGS.mailing.start_background', lambda target, *args: target(*args))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def send_to_supervisor(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.create_document(path=('doc_production',), assignees={'doc_production': self.supervisor.id})
+        self.assertEqual(response.status_code, 201, response.content)
+        return response.json()['versions'][0]['approval_steps'][0]
+
+    def inbox(self, user):
+        self.client.force_authenticate(user)
+        return self.client.get('/api/doc/approvals/').json()
+
+    def test_shift_leader_sees_and_can_approve_supervisor_step(self):
+        step = self.send_to_supervisor()
+        [item] = self.inbox(self.shift)
+        self.assertEqual(item['shift_leader_for'], 'Adam Supervisor')
+        self.assertTrue(item['can_decide'])
+        self.assertEqual(self.decide(self.shift, step['id']).status_code, 200)
+        self.assertEqual(DocumentVersion.objects.get().approval_steps.get().decided_by, self.shift)
+
+    def test_other_team_and_shift_without_doc_section_cannot(self):
+        step = self.send_to_supervisor()
+        self.assertEqual(self.inbox(self.other_shift), [])
+        self.assertEqual(self.decide(self.other_shift, step['id']).status_code, 403)
+        self.assertEqual(self.decide(self.no_doc_shift, step['id']).status_code, 403)
+
+    def test_shift_leader_gets_notification_and_mail(self):
+        self.send_to_supervisor()
+        recipients = sorted(address for message in mail.outbox for address in message.bcc)
+        self.assertEqual(recipients, ['superv@bgs.test', 'zmianowy@bgs.test'])
+        shift_mail = next(m for m in mail.outbox if m.bcc == ['zmianowy@bgs.test'])
+        self.assertIn('jako zmianowy też możesz ją zaakceptować', shift_mail.subject)
+
+    def test_supervisor_still_decides_and_sees_no_shift_badge(self):
+        step = self.send_to_supervisor()
+        [item] = self.inbox(self.supervisor)
+        self.assertIsNone(item['shift_leader_for'])
+        self.assertEqual(self.decide(self.supervisor, step['id']).status_code, 200)

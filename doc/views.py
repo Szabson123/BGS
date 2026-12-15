@@ -348,6 +348,10 @@ class PendingApprovalsView(APIView):
         # Sekcja bez managera: krok widzą wszyscy z sekcji, dopóki nie zostanie przekazany konkretnej osobie
         visibility = (Q(assigned_to=user) | Q(section__in=managed)
                       | Q(section__in=unmanaged_member, assigned_to__isnull=True))
+        # Zmianowy: kroki Production przypisane jego supervisorom
+        covered = production.covered_supervisor_ids(user)
+        if covered:
+            visibility |= Q(section=production.PRODUCTION_SECTION, assigned_to_id__in=covered)
         candidates = _steps_queryset().filter(
             visibility,
             status=ApprovalStep.Status.PENDING,

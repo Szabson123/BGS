@@ -152,3 +152,9 @@ DOC_CONVERTER_STALE_MINUTES = int(os.getenv('DOC_CONVERTER_STALE_MINUTES', '15')
 CYCLE_GUARD_OFFLINE_SECONDS = int(os.getenv('CYCLE_GUARD_OFFLINE_SECONDS', '30'))
 CYCLE_GUARD_KEY_CONFLICT_SECONDS = int(os.getenv('CYCLE_GUARD_KEY_CONFLICT_SECONDS', '120'))
 CYCLE_GUARD_ECLIPSE_API_KEY = os.getenv('CYCLE_GUARD_ECLIPSE_API_KEY', '')
+
+# Testy: szybki hasher haseł. Domyślny PBKDF2 liczy ~3 s na każde zakładane konto,
+# a testy zakładają ich setki. Działa tylko przy `manage.py test`, produkcja bez zmian.
+import sys  # noqa: E402
+if len(sys.argv) > 1 and sys.argv[1] == 'test':
+    PASSWORD_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']

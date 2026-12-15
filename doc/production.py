@@ -9,7 +9,7 @@ Departament osoby to jej przypisania z UR (ur.CurrentDepartment) – departament
 from django.contrib.auth import get_user_model
 
 from BGS.mailing import app_url, send_mail_async
-from ur.models import CurrentDepartment
+from ur.models import CurrentDepartment, ProductionTeam
 
 from .models import ApprovalStep, DocumentVersion, NewInstructionNotice
 from .roles import DOC_SECTIONS, EXTERNAL_SECTION, PRODUCTION_GROUPS, is_managed
@@ -17,6 +17,54 @@ from .roles import DOC_SECTIONS, EXTERNAL_SECTION, PRODUCTION_GROUPS, is_managed
 User = get_user_model()
 
 NEW_INSTRUCTIONS_PATH = '/doc/nowe'
+
+
+# --- Zmianowi: akceptacja za swojego supervisora --------------------------------------
+# Twórcy zwykle wskazują w kroku Production supervisora produkcji (ur_production_supervisor). Krok może
+# rozpatrzyć też zmianowy (ur_production_manager) z zespołu UR, którym ten supervisor kieruje,
+# o ile ma sekcję doc_production. Zmianowy dostaje też powiadomienie i mail.
+
+PRODUCTION_SECTION = 'doc_production'
+UR_SUPERVISOR = 'ur_production_supervisor'
+UR_SHIFT_LEADER = 'ur_production_manager'
+
+
+def shift_leaders_of(supervisor_id: int):
+    """Aktywni zmianowi z zespołów supervisora, którzy mają sekcję Production w DOC."""
+    if not User.objects.filter(pk=supervisor_id, groups__name=UR_SUPERVISOR).exists():
+        return User.objects.none()
+    return (User.objects
+            .filter(is_active=True, production_teams__supervisors__id=supervisor_id)
+            .filter(groups__name=UR_SHIFT_LEADER)
+            .filter(groups__name=PRODUCTION_SECTION)
+            .exclude(pk=supervisor_id)
+            .distinct())
+
+
+def covered_supervisor_ids(user) -> set[int]:
+    """Supervisorzy, za których zmianowy może akceptować (wynik zapamiętany na obiekcie użytkownika)."""
+    if not user or not user.is_authenticated:
+        return set()
+    cached = getattr(user, '_doc_covered_supervisors', None)
+    if cached is not None:
+        return cached
+    groups = set(user.groups.values_list('name', flat=True))
+    ids: set[int] = set()
+    if {UR_SHIFT_LEADER, PRODUCTION_SECTION} <= groups:
+        ids = set(User.objects
+                  .filter(supervised_production_teams__in=ProductionTeam.objects.filter(members=user),
+                          groups__name=UR_SUPERVISOR)
+                  .exclude(pk=user.pk)
+                  .values_list('id', flat=True))
+    user._doc_covered_supervisors = ids
+    return ids
+
+
+def is_shift_leader_for(user, step) -> bool:
+    """Krok Production przypisany supervisorowi, za którego ten zmianowy może zdecydować."""
+    return (step.section == PRODUCTION_SECTION and bool(step.assigned_to_id)
+            and step.assigned_to_id != getattr(user, 'id', None)
+            and step.assigned_to_id in covered_supervisor_ids(user))
 
 
 def user_department_ids(user) -> list[int]:

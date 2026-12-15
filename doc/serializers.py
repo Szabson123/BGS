@@ -18,6 +18,7 @@ from .roles import (
 )
 from .notifications import notify_active_steps
 from .substitutions import resolve_assignee
+from .production import is_shift_leader_for
 from .conversion import can_retry, needs_conversion, request_conversion
 
 User = get_user_model()
@@ -628,7 +629,9 @@ def can_decide_step(user, step) -> bool:
     (Zastępstwo przepisuje krok na zastępcę – patrz substitutions.py – więc nie wymaga tu wyjątków.)
     """
     if is_managed(step.section):
-        return step.assigned_to_id == user.id or step.section in managed_sections(user)
+        # Production: także zmianowy supervisora, któremu przypisano krok (production.is_shift_leader_for)
+        return (step.assigned_to_id == user.id or step.section in managed_sections(user)
+                or is_shift_leader_for(user, step))
     if step.assigned_to_id:
         return step.assigned_to_id == user.id
     return step.section in member_sections(user)
@@ -649,12 +652,14 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
     can_decide = serializers.SerializerMethodField()
     is_my_team = serializers.SerializerMethodField()
     substitute_for = serializers.SerializerMethodField()
+    shift_leader_for = serializers.SerializerMethodField()
 
     class Meta:
         model = ApprovalStep
         fields = [
             'id', 'order', 'section', 'section_label', 'document', 'version', 'steps',
             'is_managed', 'assigned_to', 'assigned_at', 'can_reassign', 'can_decide', 'is_my_team', 'substitute_for',
+            'shift_leader_for',
         ]
 
     def _user(self):
@@ -681,6 +686,13 @@ class PendingApprovalSerializer(serializers.ModelSerializer):
         """Krok sekcji, której użytkownik jest managerem, a rozpatruje go ktoś inny (lista „Mój zespół”)."""
         user = self._user()
         return bool(user and obj.section in managed_sections(user) and obj.assigned_to_id != user.id)
+
+    def get_shift_leader_for(self, obj):
+        """Supervisor, za którego zalogowany zmianowy może zdecydować (None – krok nie jest jego jako zmianowego)."""
+        user = self._user()
+        if not user or not is_shift_leader_for(user, obj) or obj.section in managed_sections(user):
+            return None
+        return user_display_name(obj.assigned_to)
 
     def get_section_label(self, obj):
         return DOC_SECTIONS.get(obj.section, obj.section)

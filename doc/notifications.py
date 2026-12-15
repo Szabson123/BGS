@@ -4,7 +4,7 @@ from django.utils import timezone
 from BGS.mailing import app_url, send_mail_async
 
 from .models import Notification, ApprovalStep
-from .production import notify_new_instruction
+from .production import notify_new_instruction, shift_leaders_of
 from .roles import DOC_SECTIONS, is_external, is_managed, section_managers
 
 User = get_user_model()
@@ -65,6 +65,7 @@ def notify_active_steps(version, actor=None) -> None:
         if step.assigned_to_id:
             _create([step.assigned_to], Kind.ASSIGNED,
                     f"{_label(version)} czeka na Twoją akceptację ({section}).", version, step, actor)
+            _notify_shift_leaders(step, version, actor)
         elif is_managed(step.section):
             _create(section_managers(step.section), Kind.TO_ASSIGN,
                     f"{_label(version)} - wskaż osobę do akceptacji ({section}).", version, step, actor)
@@ -84,6 +85,18 @@ def notify_assigned(step: ApprovalStep, actor, previous=None, note: str = '') ->
     # Kto przekazał – widać w powiadomieniu (actor)
     _create([step.assigned_to], Kind.ASSIGNED,
             f"{_label(step.version)} - przypisano Ci akceptację ({section}){note}.", step.version, step, actor)
+    _notify_shift_leaders(step, step.version, actor)
+
+
+def _notify_shift_leaders(step: ApprovalStep, version, actor) -> None:
+    """Krok Production przypisany supervisorowi: jego zmianowi też mogą zdecydować – powiadomienie i mail."""
+    if not step.assigned_to_id:
+        return
+    leaders = [user for user in shift_leaders_of(step.assigned_to_id) if user.pk != step.assigned_to_id]
+    if leaders:
+        _create(leaders, Kind.ASSIGNED,
+                f"{_label(version)} czeka na akceptację {_person(step.assigned_to)} (Production) - "
+                f"jako zmianowy też możesz ją zaakceptować.", version, step, actor)
 
 
 def notify_version_finished(version, actor, comment: str = '') -> None:
