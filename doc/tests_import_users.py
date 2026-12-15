@@ -46,6 +46,7 @@ class ImportDocUsersTests(TestCase):
         message = next(m for m in mail.outbox if m.to == ['jan.kowalski@firma.pl'])
         self.assertEqual(message.cc, ['Szymon.Zaba@bitron.com'])  # domyślne DW
         self.assertIn('piszcie do: Szymon Żaba, 751.', message.body)
+        self.assertIn('Login jest generowany automatycznie', message.body)
         self.assertIn('nowej aplikacji do akceptacji instrukcji stanowiskowych', message.body)
         self.assertIn('udzieli Marta Cedro', message.body)
         self.assertIn('Login: jaski', message.body)
@@ -70,6 +71,7 @@ class ImportDocUsersTests(TestCase):
         self.assertTrue(worker.is_active)  # hasło i aktywność bez zmian
         [message] = mail.outbox
         self.assertIn('hasło bez zmian', message.body)
+        self.assertIn('login można bez problemu zmienić', message.body)
         self.assertIn('Login: luzab', message.body)
         self.assertIn('Kliknij logo w lewym górnym rogu', message.body)
         self.assertIn('W realizacji', message.body)

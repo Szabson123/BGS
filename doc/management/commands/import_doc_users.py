@@ -63,6 +63,13 @@ SECTION_KEYS = {
     'PRODUCTION': 'doc_production',
 }
 
+# Pod loginem w mailu powitalnym (nowe i istniejące konta)
+LOGIN_NOTE = (
+    '  Login jest generowany automatycznie: 2 pierwsze litery imienia + 3 ostatnie litery nazwiska',
+    '  (przy powtórzeniu z cyfrą na końcu). Jeśli wolisz inny, napisz w wiadomości prywatnej',
+    '  do Szymona Żaby - login można bez problemu zmienić.',
+)
+
 UR_PRODUCTION = 'ur_production'
 UR_SUPERVISOR = 'ur_production_supervisor'
 UR_SHIFT_LEADER = 'ur_production_manager'
@@ -366,6 +373,7 @@ class Command(BaseCommand):
                 'Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username}",
+                *LOGIN_NOTE,
                 roles_line,
                 '',
                 'Jak zacząć:',
@@ -381,6 +389,7 @@ class Command(BaseCommand):
                 'stanowiskowych. Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username} (hasło bez zmian - to samo co dotychczas)",
+                *LOGIN_NOTE,
                 roles_line,
                 '',
                 f"Zaloguj się: {link}",
