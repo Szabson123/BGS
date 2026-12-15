@@ -1,0 +1,121 @@
+"""Komenda import_doc_users: konta DOC z JSON-a {sekcja: [emaile]} i maile z danymi do logowania."""
+import io
+import json
+from unittest import mock
+
+from django.core import mail
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.test import TestCase, override_settings
+
+from .roles import user_doc_groups
+from .tests import User, make_user
+
+
+def run(data, *args):
+    out = io.StringIO()
+    raw = data if isinstance(data, str) else json.dumps(data)
+    call_command('import_doc_users', raw, *args, stdout=out)
+    return out.getvalue()
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend', BGS_APP_URL='http://bgs.test')
+class ImportDocUsersTests(TestCase):
+
+    def test_preview_changes_nothing(self):
+        output = run({'EHS': ['jan.kowalski@firma.pl']})
+        self.assertIn('PODGLĄD', output)
+        self.assertIn('jaski', output)  # login z podglądu
+        self.assertFalse(User.objects.filter(email='jan.kowalski@firma.pl').exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_creates_inactive_account_with_sections_and_sends_login(self):
+        run({'EHS': ['Jan.Kowalski@firma.pl'], 'QUALITY': ['jan.kowalski@firma.pl'],
+             'ENGINEERING / TESTING / LL': ['anna.nowak-kowalska@firma.pl']}, '--apply')
+
+        jan = User.objects.get(email='jan.kowalski@firma.pl')
+        self.assertEqual((jan.first_name, jan.last_name, jan.username), ('Jan', 'Kowalski', 'jaski'))
+        self.assertFalse(jan.is_active)
+        self.assertTrue(jan.is_in_change_password)
+        self.assertEqual(jan.main_page, 'DOC')
+        self.assertEqual(user_doc_groups(jan), {'doc_bhp', 'doc_quality'})
+        anna = User.objects.get(email='anna.nowak-kowalska@firma.pl')
+        self.assertEqual(anna.last_name, 'Nowak-Kowalska')
+
+        self.assertEqual(len(mail.outbox), 2)  # jeden mail na osobę, mimo dwóch sekcji
+        message = next(m for m in mail.outbox if m.to == ['jan.kowalski@firma.pl'])
+        self.assertIn('Login: jaski', message.body)
+        self.assertIn('Nowy użytkownik', message.body)
+        self.assertIn('EHS, Quality', message.body)
+        self.assertIn('http://10.140.113.13/login', message.body)
+        self.assertIn('Jak korzystać z BGS::DOC', message.body)
+        self.assertNotIn('Przechodzenie między modułami', message.body)  # nowe konto bez UR
+        self.assertNotIn('W realizacji', message.body)  # nie produkcja
+
+    def test_existing_ur_account_found_by_name_without_polish_letters(self):
+        worker = make_user('luzab', 'ur_production')
+        User.objects.filter(pk=worker.pk).update(first_name='Łukasz', last_name='Żaba', is_in_change_password=False)
+
+        run({'PRODUCTION': ['lukasz.zaba@firma.pl']}, '--apply')
+
+        worker.refresh_from_db()
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(worker.email, 'lukasz.zaba@firma.pl')  # pusty email uzupełniony
+        self.assertEqual(set(worker.groups.values_list('name', flat=True)), {'ur_production', 'doc_production'})
+        self.assertTrue(worker.is_active)  # hasło i aktywność bez zmian
+        [message] = mail.outbox
+        self.assertIn('hasło bez zmian', message.body)
+        self.assertIn('Login: luzab', message.body)
+        self.assertIn('Kliknij logo w lewym górnym rogu', message.body)
+        self.assertIn('W realizacji', message.body)
+        self.assertIn('Aktualne departamenty', message.body)
+        self.assertIn('To nie jest ścieżka akceptacji', message.body)
+
+    def test_second_run_does_not_duplicate_or_mail_again(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply')
+        output = run({'EHS': ['jan.kowalski@firma.pl']}, '--apply')
+        self.assertIn('bez zmian', output)
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(len(mail.outbox), 1)
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply', '--resend')
+        self.assertEqual(len(mail.outbox), 2)
+
+    def test_existing_account_gets_new_section_added(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply')
+        run({'QUALITY': ['jan.kowalski@firma.pl']}, '--apply')
+        self.assertEqual(user_doc_groups(User.objects.get()), {'doc_bhp', 'doc_quality'})
+
+    def test_external_account_is_reported_and_others_continue(self):
+        external = make_user('firma', 'doc_external')
+        User.objects.filter(pk=external.pk).update(email='jan.kowalski@firma.pl')
+        output = run({'EHS': ['jan.kowalski@firma.pl', 'anna.nowak@firma.pl']}, '--apply')
+        self.assertIn('błąd', output)
+        self.assertEqual(user_doc_groups(User.objects.get(pk=external.pk)), {'doc_external'})
+        self.assertTrue(User.objects.filter(email='anna.nowak@firma.pl').exists())
+
+    def test_ambiguous_name_is_skipped(self):
+        for username in ('jkow1', 'jkow2'):
+            user = make_user(username)
+            User.objects.filter(pk=user.pk).update(first_name='Jan', last_name='Kowalski')
+        output = run({'EHS': ['jan.kowalski@firma.pl']}, '--apply')
+        self.assertIn('kilka kont', output)
+        self.assertEqual(User.objects.count(), 2)
+        self.assertEqual(mail.outbox, [])
+
+    def test_no_mail_option(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply', '--no-mail')
+        self.assertTrue(User.objects.filter(email='jan.kowalski@firma.pl').exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_mail_error_keeps_account(self):
+        with mock.patch('doc.management.commands.import_doc_users.EmailMultiAlternatives.send',
+                        side_effect=OSError('smtp down')):
+            output = run({'EHS': ['jan.kowalski@firma.pl']}, '--apply')
+        self.assertIn('BŁĄD: smtp down', output)
+        self.assertTrue(User.objects.filter(email='jan.kowalski@firma.pl').exists())
+
+    def test_invalid_input_stops_before_any_change(self):
+        for data in ({'HR': ['jan.kowalski@firma.pl']}, {'EHS': ['zly-adres']}, {'EHS': ['jan@firma.pl']}, 'nie json'):
+            with self.assertRaises(CommandError):
+                run(data, '--apply')
+        self.assertFalse(User.objects.exists())

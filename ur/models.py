@@ -4,6 +4,8 @@ import secrets
 from django.db import models
 from django.db.models import Prefetch, Window, F
 from user.models import CustomUser
+# Departament jest wspólny dla UR i DOC – import zostaje tu, żeby `from ur.models import Department` działało dalej
+from common.models import Department  # noqa: F401
 from django.db.models.functions import RowNumber
 
 
@@ -72,8 +74,6 @@ class CurrentWorkshop(BaseModel):
     workshop = models.ForeignKey(Workshop, on_delete=models.CASCADE, related_name='currentworkshop')
 
 
-class Department(BaseModel):
-    name = models.CharField(max_length=255)
 
 
 class CurrentDepartment(BaseModel):

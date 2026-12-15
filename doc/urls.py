@@ -11,6 +11,7 @@ from .views import (
     OperatorDocumentsView, DocUserViewSet, ConversionCallbackView, RetryConversionView,
     AssignStepView, SectionPeopleView, ChangeTypeViewSet, NotificationsView, NotificationReadView, OperatorDictionaryView, OperatorVersionFileView,
     SubstitutionsView, SubstitutionDetailView, SubstitutionCandidatesView,
+    ProductionInProgressView, NewInstructionsView, NewInstructionAckView,
 )
 
 router = DefaultRouter()
@@ -59,5 +60,9 @@ urlpatterns = [
          {'decision': 'approve'}, name='doc-step-approve'),
     path('approval-steps/<int:step_id>/reject/', ApprovalStepDecisionView.as_view(),
          {'decision': 'reject'}, name='doc-step-reject'),
+    # Produkcja: wersje w akceptacji (bez treści) i nowe zatwierdzone instrukcje z departamentu użytkownika
+    path('production/in-progress/', ProductionInProgressView.as_view(), name='doc-production-in-progress'),
+    path('production/new/', NewInstructionsView.as_view(), name='doc-production-new'),
+    path('production/new/<int:notice_id>/ack/', NewInstructionAckView.as_view(), name='doc-production-new-ack'),
     path('', include(router.urls)),
 ]

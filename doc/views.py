@@ -23,11 +23,13 @@ from rest_framework.views import APIView
 from user.services import generate_unique_username
 from .models import (
     Family, Operation, Phase, Factory, Department, Document, DocumentVersion, ApprovalStep, ApprovalStepAttachment,
-    Notification, ChangeType, StepAssignmentLog, Substitution,
+    Notification, ChangeType, StepAssignmentLog, Substitution, NewInstructionNotice,
 )
 from . import conversion
 from .notifications import notify_active_steps, notify_assigned, notify_version_finished, mark_step_read
-from .permissions import HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments, CanBrowseDocuments
+from .permissions import (HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments, CanBrowseDocuments,
+                          IsProductionMember)
+from . import production
 from .substitutions import (
     away_map, substitution_candidates, resolve_assignee, sync_substitutions, apply_substitution, end_substitution,
 )
@@ -107,8 +109,18 @@ class FactoryViewSet(DictionaryViewSet):
 
 
 class DepartmentViewSet(DictionaryViewSet):
+    """Departamenty są wspólne z UR (common.Department) – używanego w UR nie da się tu usunąć, tylko dezaktywować."""
     queryset = Department.objects.all()
     serializer_class = DepartmentSerializer
+
+    def destroy(self, request, *args, **kwargs):
+        if self.get_object().used_outside_doc():
+            return Response(
+                {'detail': 'Nie można usunąć – departament jest używany w BGS::UR (maszyny lub pracownicy). '
+                           'Możesz go dezaktywować.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return super().destroy(request, *args, **kwargs)
 
 
 class ChangeTypeViewSet(DictionaryViewSet):
@@ -561,6 +573,45 @@ class NotificationReadView(APIView):
             get_object_or_404(Notification, pk=notification_id, recipient=request.user)
             unread = unread.filter(pk=notification_id)
         unread.update(read_at=timezone.now())
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+# --- Produkcja: „W realizacji” i „Nowe” ------------------------------------------
+
+class ProductionInProgressView(APIView):
+    """Wersje czekające na akceptację w departamentach użytkownika – gdzie utknęły (bez pliku i treści)."""
+    permission_classes = [IsProductionMember]
+
+    def get(self, request):
+        department_ids = production.user_department_ids(request.user)
+        versions = production.in_progress_versions(department_ids) if department_ids else []
+        return Response({
+            'has_departments': bool(department_ids),
+            'results': [production.in_progress_payload(version) for version in versions],
+        })
+
+
+class NewInstructionsView(APIView):
+    """Nowe zatwierdzone instrukcje z departamentów użytkownika, jeszcze bez „Zrozumiałem” (front odpytuje cyklicznie)."""
+    permission_classes = [IsProductionMember]
+
+    def get(self, request):
+        notices = list(production.pending_notices(request.user))
+        return Response({
+            'count': len(notices),
+            'results': [production.new_instruction_payload(notice) for notice in notices],
+        })
+
+
+class NewInstructionAckView(APIView):
+    """„Zrozumiałem” – wpis znika z „Nowe” (zostaje data potwierdzenia)."""
+    permission_classes = [IsProductionMember]
+
+    def post(self, request, notice_id):
+        notice = get_object_or_404(NewInstructionNotice, pk=notice_id, recipient=request.user)
+        if notice.acknowledged_at is None:
+            notice.acknowledged_at = timezone.now()
+            notice.save(update_fields=['acknowledged_at'])
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 

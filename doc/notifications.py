@@ -4,6 +4,7 @@ from django.utils import timezone
 from BGS.mailing import app_url, send_mail_async
 
 from .models import Notification, ApprovalStep
+from .production import notify_new_instruction
 from .roles import DOC_SECTIONS, is_external, is_managed, section_managers
 
 User = get_user_model()
@@ -89,6 +90,8 @@ def notify_version_finished(version, actor, comment: str = '') -> None:
     if version.status == version.Status.APPROVED:
         _create([version.uploaded_by], Kind.APPROVED,
                 f"{_label(version)} została zatwierdzona – operatorzy ją widzą.", version, actor=actor)
+        # Produkcja z departamentu instrukcji: „Nowe” + mail
+        notify_new_instruction(version)
     else:
         reason = f" Powód: {comment}" if comment else ''
         _create([version.uploaded_by], Kind.REJECTED,

@@ -188,7 +188,7 @@ class DocApiTests(APITestCase):
         response = self.client.post('/api/doc/change-types/',
                                     {'name': 'Zmiana BHP', 'sections': ['doc_bhp', 'doc_quality']}, format='json')
         self.assertEqual(response.status_code, 201, response.content)
-        self.assertEqual(response.json()['section_labels'], ['BHP', 'Quality'])
+        self.assertEqual(response.json()['section_labels'], ['EHS', 'Quality'])
 
         # Użyty typ: nie da się usunąć, można dezaktywować
         change_type = ChangeType.objects.get(pk=response.json()['id'])
@@ -1025,7 +1025,7 @@ class DocConversionTests(APITestCase):
         today = timezone.localtime().strftime('%d.%m.%Y')
         self.assertEqual([(e['label'], e['name'], e['date']) for e in approval_footer_entries(v2)], [
             ('Opracowanie', 'Jan Kowalski', today),
-            ('BHP', 'Łucja Żółć', today),
+            ('EHS', 'Łucja Żółć', today),
             ('Quality (v1)', 'Łucja Żółć', '02.03.2026'),
         ])
 
@@ -1186,7 +1186,7 @@ class DocMailTests(APITestCase):
         self.run_and_commit(lambda: self.decide(self.quality, quality_step['id']))
         self.assertEqual(len(mail.outbox), 1)
         self.assertEqual(mail.outbox[0].bcc, ['bhp@bgs.test'])
-        self.assertIn('czeka na akceptację sekcji BHP', mail.outbox[0].subject)
+        self.assertIn('czeka na akceptację sekcji EHS', mail.outbox[0].subject)
 
     def test_no_mail_when_version_is_approved_or_rejected(self):
         document = self.run_and_commit(lambda: self.create_document(path=('doc_quality',))).json()
@@ -1258,7 +1258,7 @@ class DocExternalTests(APITestCase):
     def test_external_step_requires_chosen_person(self):
         response = self.create_document(path=('doc_external',), assignees={})
         self.assertEqual(response.status_code, 400)
-        self.assertIn('Firma zewnętrzna', str(response.json()))
+        self.assertIn('Outsourcing', str(response.json()))
 
     def test_external_sees_only_own_step_with_minimum_data(self):
         document, step = self.send_to_external()

@@ -1,10 +1,10 @@
 from django.contrib import admin
 
-from .models import (ApprovalStep, ApprovalStepAttachment, ChangeType, Department, Document, DocumentVersion,
+from .models import (ApprovalStep, ApprovalStepAttachment, ChangeType, Document, DocumentVersion,
                      Factory, Family, Operation, Phase, StepAssignmentLog, Substitution)
 
 
-@admin.register(Family, Factory, Department)
+@admin.register(Family, Factory)
 class SimpleDictionaryAdmin(admin.ModelAdmin):
     list_display = ['name', 'is_active']
     search_fields = ['name']

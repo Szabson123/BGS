@@ -17,12 +17,15 @@ ROLE_ADMIN = 'doc_admin'
 ROLE_AUTHOR = 'doc_author'
 ROLE_OPERATOR = 'doc_operator'
 ROLE_EXTERNAL = 'doc_external'
+# Operator produkcji: zwykłe logowanie, bez akceptowania; widzi „W realizacji” i „Nowe” swojego departamentu
+ROLE_PRODUCTION_OPERATOR = 'doc_production_operator'
 
 DOC_ROLES = {
     ROLE_ADMIN: 'Administrator',
     ROLE_AUTHOR: 'Dodający',
     ROLE_OPERATOR: 'Operator',
-    ROLE_EXTERNAL: 'Firma zewnętrzna',
+    ROLE_EXTERNAL: 'Outsourcing',
+    ROLE_PRODUCTION_OPERATOR: 'Operator produkcji',
 }
 
 # Krok ścieżki „Firma zewnętrzna” – ta sama grupa co ranga (członkowie to konta firm zewnętrznych)
@@ -30,10 +33,10 @@ EXTERNAL_SECTION = ROLE_EXTERNAL
 
 DOC_SECTIONS = {
     'doc_quality': 'Quality',
-    'doc_bhp': 'BHP',
+    'doc_bhp': 'EHS',
     'doc_production': 'Production',
     'doc_engineering': 'Engineering',
-    EXTERNAL_SECTION: 'Firma zewnętrzna',
+    EXTERNAL_SECTION: 'Outsourcing',
 }
 
 # Sekcje przypisywane w panelu użytkowników (firma zewnętrzna jest tam rangą, nie sekcją)
@@ -53,6 +56,10 @@ DOC_MANAGERS = {
 }
 
 ALL_DOC_GROUPS = {**DOC_ROLES, **DOC_SECTIONS, **DOC_MANAGERS}
+
+# Produkcja (sekcja, jej managerowie i operatorzy produkcji): zakładki „W realizacji” i „Nowe”
+# – instrukcje z departamentów, do których osoba jest przypisana (ur.CurrentDepartment)
+PRODUCTION_GROUPS = ('doc_production', 'doc_production_manager', ROLE_PRODUCTION_OPERATOR)
 
 
 def user_doc_groups(user) -> set[str]:
@@ -101,6 +108,10 @@ def section_managers(section: str):
     if not is_managed(section):
         return get_user_model().objects.none()
     return get_user_model().objects.filter(groups__name=SECTION_MANAGERS[section], is_active=True).distinct()
+
+
+def is_production_member(user) -> bool:
+    return bool(user and user.is_authenticated and user_doc_groups(user) & set(PRODUCTION_GROUPS))
 
 
 def is_doc_admin(user) -> bool:

@@ -1,5 +1,5 @@
 from django.db.models import (Prefetch, Case, When, Value, IntegerField, Q, F, OuterRef, Subquery, ExpressionWrapper,
-                              DurationField)
+                              DurationField, ProtectedError)
 from django.db.models.functions import Coalesce, Now
 from django_filters.rest_framework import DjangoFilterBackend
 from django.shortcuts import get_object_or_404
@@ -70,6 +70,16 @@ def machine_search_q(search_query):
 class DepartmentViewSet(viewsets.ModelViewSet):
     serializer_class = DepartmentSerializer
     queryset = Department.objects.all()
+
+    def destroy(self, request, *args, **kwargs):
+        # Departament jest wspólny z BGS::DOC – z instrukcjami nie da się go usunąć (PROTECT)
+        try:
+            return super().destroy(request, *args, **kwargs)
+        except ProtectedError:
+            return Response(
+                {'detail': 'Nie można usunąć – departament ma instrukcje w BGS::DOC.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
 
 class MachineLineNameViewSet(viewsets.ModelViewSet):

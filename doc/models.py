@@ -3,6 +3,9 @@ import os
 from django.conf import settings
 from django.db import models
 
+# Departament jest wspólny dla UR i DOC (common.Department)
+from common.models import Department
+
 
 class BaseModel(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
@@ -63,18 +66,6 @@ class Factory(BaseModel):
     class Meta:
         ordering = ['name']
         verbose_name_plural = 'factories'
-
-    def __str__(self):
-        return self.name
-
-
-class Department(BaseModel):
-    """Departament modułu DOC – niezależny od departamentów UR."""
-    name = models.CharField(max_length=255, unique=True)
-    is_active = models.BooleanField(default=True)
-
-    class Meta:
-        ordering = ['name']
 
     def __str__(self):
         return self.name
@@ -305,6 +296,28 @@ class Notification(models.Model):
 
     def __str__(self):
         return f"{self.recipient} · {self.kind} · {self.message}"
+
+
+class NewInstructionNotice(models.Model):
+    """
+    „Nowe” dla produkcji: zatwierdzona wersja instrukcji z departamentu osoby (każda wersja, nie tylko pierwsza).
+    Znika po „Zrozumiałem” (acknowledged_at – zostaje ślad, kto i kiedy się zapoznał). Nowsza wersja tego samego
+    dokumentu zastępuje niepotwierdzone wpisy o starszej.
+    """
+    recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name='doc_new_instructions')
+    version = models.ForeignKey(DocumentVersion, on_delete=models.CASCADE, related_name='new_instruction_notices')
+    created_at = models.DateTimeField(auto_now_add=True)
+    acknowledged_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.UniqueConstraint(fields=['recipient', 'version'], name='doc_new_instruction_unique'),
+        ]
+        indexes = [models.Index(fields=['recipient', 'acknowledged_at'], name='doc_new_instr_recipient_ack')]
+
+    def __str__(self):
+        return f"{self.recipient} · {self.version} · {'potwierdzone' if self.acknowledged_at else 'nowe'}"
 
 
 class Substitution(models.Model):
