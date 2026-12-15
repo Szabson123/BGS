@@ -45,6 +45,10 @@ User = get_user_model()
 # Adres BGS w sieci firmowej – link w mailu powitalnym
 BGS_URL = 'http://10.140.113.13'
 
+# DW (kopia) każdego maila powitalnego – podgląd wysyłki; inny adres: --cc, bez kopii: --no-cc.
+# Tryb --test-to nigdy nie dodaje DW.
+DEFAULT_CC = 'Szymon.Zaba@bitron.com'
+
 # Klucze z Excela → sekcje akceptujące DOC
 SECTION_KEYS = {
     'EHS': 'doc_bhp',
@@ -109,6 +113,9 @@ class Command(BaseCommand):
                             help='Wyślij mail także osobom, które już miały wszystkie grupy')
         parser.add_argument('--test-to', metavar='EMAIL',
                             help='Test: nic nie zapisuje, maile wszystkich osób idą TYLKO na ten adres')
+        parser.add_argument('--cc', metavar='EMAIL', default=DEFAULT_CC,
+                            help=f'DW każdego maila powitalnego (domyślnie {DEFAULT_CC})')
+        parser.add_argument('--no-cc', action='store_true', help='Maile powitalne bez DW')
         parser.add_argument('--test-limit', type=int, metavar='N',
                             help='Test: najwyżej N maili, najpierw po jednym z każdego rodzaju')
 
@@ -140,6 +147,13 @@ class Command(BaseCommand):
 
         if test_to:
             return self.send_test(people, test_to, options['test_limit'])
+
+        self.cc = '' if options['no_cc'] else (options['cc'] or '').strip()
+        if self.cc:
+            try:
+                validate_email(self.cc)
+            except ValidationError as exc:
+                raise CommandError(f"--cc: niepoprawny adres „{self.cc}”.") from exc
 
         will_mail = apply and not options['no_mail']
         if will_mail and not mail_enabled():
@@ -240,12 +254,13 @@ class Command(BaseCommand):
     # --- Maile ----------------------------------------------------------------------
 
     def send(self, person: Person) -> str:
-        return self.deliver(person.subject, person.body, person.email, 'wysłany')
+        cc = [self.cc] if self.cc and self.cc.lower() != person.email else []
+        return self.deliver(person.subject, person.body, person.email, 'wysłany', cc=cc)
 
-    def deliver(self, subject: str, body: str, to: str, ok: str) -> str:
+    def deliver(self, subject: str, body: str, to: str, ok: str, cc: list[str] | None = None) -> str:
         try:
             EmailMultiAlternatives(subject=subject, body=body, from_email=settings.DEFAULT_FROM_EMAIL,
-                                   to=[to]).send()
+                                   to=[to], cc=cc or []).send()
             return ok
         except Exception as exc:  # noqa: BLE001 – konto zostaje, błąd do raportu (można --resend)
             return f'BŁĄD: {exc}'

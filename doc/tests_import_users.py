@@ -44,6 +44,7 @@ class ImportDocUsersTests(TestCase):
 
         self.assertEqual(len(mail.outbox), 2)  # jeden mail na osobę, mimo dwóch sekcji
         message = next(m for m in mail.outbox if m.to == ['jan.kowalski@firma.pl'])
+        self.assertEqual(message.cc, ['Szymon.Zaba@bitron.com'])  # domyślne DW
         self.assertIn('Login: jaski', message.body)
         self.assertIn('Nowy użytkownik', message.body)
         self.assertIn('EHS, Quality', message.body)
@@ -163,3 +164,20 @@ class ImportDocUsersTestModeTests(TestCase):
         with self.assertRaises(CommandError):
             run(self.data, '--test-to', 'zly-adres')
         self.assertEqual(mail.outbox, [])
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ImportDocUsersCcTests(TestCase):
+    def test_other_cc_and_no_cc(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply', '--cc', 'kierownik@firma.pl')
+        self.assertEqual(mail.outbox[0].cc, ['kierownik@firma.pl'])
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply', '--resend', '--no-cc')
+        self.assertEqual(mail.outbox[1].cc, [])
+
+    def test_no_cc_to_yourself(self):
+        run({'EHS': ['szymon.zaba@bitron.com']}, '--apply')
+        self.assertEqual(mail.outbox[0].cc, [])
+
+    def test_test_mode_never_adds_cc(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--test-to', 'tester@firma.pl')
+        self.assertEqual(mail.outbox[0].cc, [])
