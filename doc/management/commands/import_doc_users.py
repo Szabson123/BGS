@@ -295,7 +295,8 @@ class Command(BaseCommand):
         if user.is_in_change_password:
             subject = 'BGS::DOC - Twoje konto do akceptacji instrukcji'
             lines += [
-                'założyliśmy Ci konto w BGS::DOC - akceptacja instrukcji stanowiskowych.',
+                'założyliśmy Ci konto w BGS::DOC - nowej aplikacji do akceptacji instrukcji stanowiskowych.',
+                'Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username}",
                 f"Sekcje: {sections}",
@@ -308,7 +309,8 @@ class Command(BaseCommand):
         else:
             subject = 'BGS::DOC - dostęp do akceptacji instrukcji'
             lines += [
-                'Twoje konto BGS dostało dostęp do modułu BGS::DOC - akceptacja instrukcji stanowiskowych.',
+                'Twoje konto BGS dostało dostęp do modułu BGS::DOC - nowej aplikacji do akceptacji instrukcji',
+                'stanowiskowych. Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username} (hasło bez zmian - to samo co dotychczas)",
                 f"Sekcje: {sections}",
