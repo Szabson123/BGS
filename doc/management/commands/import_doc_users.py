@@ -347,6 +347,8 @@ class Command(BaseCommand):
             '',
             'Gdy instrukcja będzie czekała na Twoją akceptację, dostaniesz osobny mail.',
             '',
+            'Gdyby były jakieś pytania, błędy albo problemy z działaniem aplikacji, piszcie do: Szymon Żaba, 751.',
+            '',
             '-',
             'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.',
         ]

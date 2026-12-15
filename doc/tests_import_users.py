@@ -45,6 +45,7 @@ class ImportDocUsersTests(TestCase):
         self.assertEqual(len(mail.outbox), 2)  # jeden mail na osobę, mimo dwóch sekcji
         message = next(m for m in mail.outbox if m.to == ['jan.kowalski@firma.pl'])
         self.assertEqual(message.cc, ['Szymon.Zaba@bitron.com'])  # domyślne DW
+        self.assertIn('piszcie do: Szymon Żaba, 751.', message.body)
         self.assertIn('Login: jaski', message.body)
         self.assertIn('Nowy użytkownik', message.body)
         self.assertIn('EHS, Quality', message.body)
