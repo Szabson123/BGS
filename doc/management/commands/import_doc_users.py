@@ -16,6 +16,10 @@ Mail idzie osobno do każdej osoby (ma jej login), od razu – bez wątku w tle.
 grupy, jest pomijana i nie dostaje drugiego maila (chyba że --resend).
 
 Bez --apply: podgląd – nic nie jest zapisywane ani wysyłane.
+
+Test maili (nic nie jest zapisywane, nikt z listy nic nie dostaje – wszystko idzie tylko na podany adres):
+    python manage.py import_doc_users - --test-to ja@firma.pl < lista.json
+    python manage.py import_doc_users - --test-to ja@firma.pl --test-limit 3 < lista.json   # po 1 z każdego rodzaju
 """
 import json
 import secrets
@@ -88,6 +92,9 @@ class Person:
     detail: str = ''
     send_mail: bool = False
     mail_result: str = ''
+    subject: str = ''
+    body: str = ''
+    variant: tuple = ()       # rodzaj maila: (nowe konto, ma UR, produkcja) – do --test-limit
     added: list[str] = field(default_factory=list)
 
 
@@ -100,16 +107,39 @@ class Command(BaseCommand):
         parser.add_argument('--no-mail', action='store_true', help='Zapisz konta bez wysyłania maili')
         parser.add_argument('--resend', action='store_true',
                             help='Wyślij mail także osobom, które już miały wszystkie grupy')
+        parser.add_argument('--test-to', metavar='EMAIL',
+                            help='Test: nic nie zapisuje, maile wszystkich osób idą TYLKO na ten adres')
+        parser.add_argument('--test-limit', type=int, metavar='N',
+                            help='Test: najwyżej N maili, najpierw po jednym z każdego rodzaju')
 
     def handle(self, *args, **options):
+        test_to = (options['test_to'] or '').strip().lower()
+        if test_to:
+            if options['apply']:
+                raise CommandError('--test-to nic nie zapisuje – nie łącz go z --apply.')
+            try:
+                validate_email(test_to)
+            except ValidationError as exc:
+                raise CommandError(f"--test-to: niepoprawny adres „{test_to}”.") from exc
+        elif options['test_limit'] is not None:
+            raise CommandError('--test-limit działa tylko z --test-to.')
+
         people = self.parse(options['data'])
         apply = options['apply']
 
         with transaction.atomic():
             for person in people:
-                self.process(person, resend=options['resend'])
+                # Test pokazuje mail każdej osoby, także tej, która już ma wszystkie grupy
+                self.process(person, resend=options['resend'] or bool(test_to))
+            # Treść budujemy przed ewentualnym wycofaniem – login i grupy są wtedy takie, jak po zapisie
+            for person in people:
+                if person.send_mail:
+                    person.subject, person.body, person.variant = self.mail_content(person)
             if not apply:
                 transaction.set_rollback(True)
+
+        if test_to:
+            return self.send_test(people, test_to, options['test_limit'])
 
         will_mail = apply and not options['no_mail']
         if will_mail and not mail_enabled():
@@ -210,15 +240,35 @@ class Command(BaseCommand):
     # --- Maile ----------------------------------------------------------------------
 
     def send(self, person: Person) -> str:
-        subject, body = self.mail_content(person)
+        return self.deliver(person.subject, person.body, person.email, 'wysłany')
+
+    def deliver(self, subject: str, body: str, to: str, ok: str) -> str:
         try:
             EmailMultiAlternatives(subject=subject, body=body, from_email=settings.DEFAULT_FROM_EMAIL,
-                                   to=[person.email]).send()
-            return 'wysłany'
+                                   to=[to]).send()
+            return ok
         except Exception as exc:  # noqa: BLE001 – konto zostaje, błąd do raportu (można --resend)
             return f'BŁĄD: {exc}'
 
-    def mail_content(self, person: Person) -> tuple[str, str]:
+    def send_test(self, people: list[Person], test_to: str, limit: int | None) -> None:
+        """Maile z listy tylko na adres testowy; przy limicie najpierw po jednym z każdego rodzaju."""
+        candidates = [person for person in people if person.send_mail]
+        if limit is not None:
+            seen, first, rest = set(), [], []
+            for person in candidates:
+                (rest if person.variant in seen else first).append(person)
+                seen.add(person.variant)
+            candidates = (first + rest)[:max(limit, 0)]
+        if candidates and not mail_enabled():
+            raise CommandError('Maile wyłączone (brak EMAIL_HOST w .env) – nie ma czym wysłać testu.')
+        for person in candidates:
+            person.mail_result = self.deliver(f"[TEST → {person.email}] {person.subject}", person.body, test_to,
+                                              f'test → {test_to}')
+        self.report(people)
+        self.stdout.write(self.style.WARNING(
+            f"\nTEST – nic nie zapisano; {len(candidates)} mail(i) wysłano tylko na {test_to}, nikt z listy nic nie dostał."))
+
+    def mail_content(self, person: Person) -> tuple[str, str, tuple]:
         user = person.user
         sections = ', '.join(DOC_SECTIONS.get(section, section) for section in person.sections)
         groups = set(user.groups.values_list('name', flat=True))
@@ -285,7 +335,7 @@ class Command(BaseCommand):
             '—',
             'Wiadomość wysłana automatycznie z BGS::DOC – nie odpowiadaj na nią.',
         ]
-        return subject, '\n'.join(lines)
+        return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production)
 
     # --- Raport ---------------------------------------------------------------------
 

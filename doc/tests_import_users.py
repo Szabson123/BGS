@@ -119,3 +119,47 @@ class ImportDocUsersTests(TestCase):
             with self.assertRaises(CommandError):
                 run(data, '--apply')
         self.assertFalse(User.objects.exists())
+
+
+@override_settings(EMAIL_BACKEND='django.core.mail.backends.locmem.EmailBackend')
+class ImportDocUsersTestModeTests(TestCase):
+    """--test-to: nic nie jest zapisywane, maile wszystkich osób idą tylko na adres testowy."""
+
+    def setUp(self):
+        worker = make_user('luzab', 'ur_production')
+        User.objects.filter(pk=worker.pk).update(first_name='Łukasz', last_name='Żaba', is_in_change_password=False,
+                                                 email='lukasz.zaba@firma.pl')
+        self.data = {'EHS': ['jan.kowalski@firma.pl', 'anna.nowak@firma.pl'], 'PRODUCTION': ['lukasz.zaba@firma.pl']}
+
+    def test_all_mails_go_only_to_test_address_and_nothing_is_saved(self):
+        output = run(self.data, '--test-to', 'Tester@Firma.pl')
+        self.assertIn('TEST – nic nie zapisano', output)
+        self.assertEqual(len(mail.outbox), 3)
+        self.assertEqual({tuple(m.to) for m in mail.outbox}, {('tester@firma.pl',)})
+        self.assertTrue(all(not m.bcc and not m.cc for m in mail.outbox))
+        subjects = sorted(m.subject for m in mail.outbox)
+        self.assertTrue(subjects[0].startswith('[TEST → anna.nowak@firma.pl] BGS::DOC – Twoje konto'))
+        self.assertIn('Login: jaski', next(m.body for m in mail.outbox if 'jan.kowalski' in m.subject))
+        # Nic nie zapisane: nowych kont nie ma, istniejące bez grup DOC
+        self.assertEqual(User.objects.count(), 1)
+        self.assertEqual(user_doc_groups(User.objects.get()), set())
+
+    def test_limit_picks_one_mail_of_each_kind_first(self):
+        run(self.data, '--test-to', 'tester@firma.pl', '--test-limit', '2')
+        self.assertEqual(len(mail.outbox), 2)
+        kinds = {'Twoje konto' in m.subject for m in mail.outbox}
+        self.assertEqual(kinds, {True, False})  # nowe konto i istniejące, a nie dwa nowe
+
+    def test_includes_people_who_already_have_groups(self):
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--apply', '--no-mail')
+        run({'EHS': ['jan.kowalski@firma.pl']}, '--test-to', 'tester@firma.pl')
+        self.assertEqual(len(mail.outbox), 1)
+
+    def test_test_mode_cannot_be_combined_with_apply(self):
+        with self.assertRaises(CommandError):
+            run(self.data, '--test-to', 'tester@firma.pl', '--apply')
+        with self.assertRaises(CommandError):
+            run(self.data, '--test-limit', '2')
+        with self.assertRaises(CommandError):
+            run(self.data, '--test-to', 'zly-adres')
+        self.assertEqual(mail.outbox, [])
