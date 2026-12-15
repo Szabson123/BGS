@@ -16,9 +16,9 @@ Mail idzie osobno do każdej osoby (ma jej login), od razu – bez wątku w tle.
 grupy, jest pomijana i nie dostaje drugiego maila (chyba że --resend).
 
 PRODUCTION a role z UR: supervisor produkcji (ur_production_supervisor) dostaje Production Manager,
-zmianowy (ur_production_manager) i pozostali – sekcję Production (zmianowy może akceptować kroki swojego
-supervisora). Dodatkowo każde konto z ur_production dostaje po cichu (bez maila) rolę Operator produkcji
-– chyba że --no-operators.
+zmianowy (ur_production_manager) – sekcję Production (może akceptować kroki swojego supervisora),
+pozostali z listy – Operator produkcji (bez akceptacji: „W realizacji” i „Nowe”). Dodatkowo każde konto
+z ur_production dostaje po cichu (bez maila) rolę Operator produkcji – chyba że --no-operators.
 
 Bez --apply: podgląd – nic nie jest zapisywane ani wysyłane.
 
@@ -275,14 +275,20 @@ class Command(BaseCommand):
             person.status, person.detail = 'błąd', str(exc)
 
     def map_production_role(self, person: Person, user) -> None:
-        """PRODUCTION: supervisor produkcji z UR zostaje managerem sekcji (Production Manager)."""
+        """
+        PRODUCTION: supervisor z UR → Production Manager, zmianowy z UR → Production,
+        pozostali → Operator produkcji (bez akceptacji).
+        """
         if 'doc_production' not in person.sections:
             return
-        if user.groups.filter(name=UR_SUPERVISOR).exists():
-            person.sections = ['doc_production_manager' if s == 'doc_production' else s for s in person.sections]
-            person.detail = (person.detail + '; ' if person.detail else '') + 'supervisor UR → Production Manager'
-        elif user.groups.filter(name=UR_SHIFT_LEADER).exists():
-            person.detail = (person.detail + '; ' if person.detail else '') + 'zmianowy UR → Production'
+        if user.pk and user.groups.filter(name=UR_SUPERVISOR).exists():
+            role, note = 'doc_production_manager', 'supervisor UR → Production Manager'
+        elif user.pk and user.groups.filter(name=UR_SHIFT_LEADER).exists():
+            role, note = 'doc_production', 'zmianowy UR → Production'
+        else:
+            role, note = ROLE_PRODUCTION_OPERATOR, 'nie supervisor/zmianowy → Operator produkcji'
+        person.sections = [role if s == 'doc_production' else s for s in person.sections]
+        person.detail = (person.detail + '; ' if person.detail else '') + note
 
     def add_production_operators(self) -> list:
         """Konta z ur_production bez roli produkcji w DOC dostają Operatora produkcji – bez maila."""
@@ -345,17 +351,21 @@ class Command(BaseCommand):
         production = bool(groups & set(PRODUCTION_GROUPS))
         shift_leader = {UR_SHIFT_LEADER, 'doc_production'} <= groups
         supervisor = 'doc_production_manager' in groups
+        # Sam Operator produkcji nie akceptuje – w mailu bez punktów o akceptacji
+        approver = any(group != ROLE_PRODUCTION_OPERATOR for group in user_doc_groups(user))
+        roles_line = f"Sekcje: {sections}" if approver else f"Rola: {sections}"
         link = f"{BGS_URL}/login"
 
         lines = [f"Dzień dobry {user.first_name},", '']
         if user.is_in_change_password:
-            subject = 'BGS::DOC - Twoje konto do akceptacji instrukcji'
+            subject = ('BGS::DOC - Twoje konto do akceptacji instrukcji' if approver
+                       else 'BGS::DOC - Twoje konto: nowe instrukcje z produkcji')
             lines += [
                 'założyliśmy Ci konto w BGS::DOC - nowej aplikacji do akceptacji instrukcji stanowiskowych.',
                 'Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username}",
-                f"Sekcje: {sections}",
+                roles_line,
                 '',
                 'Jak zacząć:',
                 f"1. Wejdź na stronę BGS: {link}",
@@ -363,13 +373,14 @@ class Command(BaseCommand):
                 '3. Podaj swój login i ustaw hasło - od tej chwili możesz się logować.',
             ]
         else:
-            subject = 'BGS::DOC - dostęp do akceptacji instrukcji'
+            subject = ('BGS::DOC - dostęp do akceptacji instrukcji' if approver
+                       else 'BGS::DOC - dostęp: nowe instrukcje z produkcji')
             lines += [
                 'Twoje konto BGS dostało dostęp do modułu BGS::DOC - nowej aplikacji do akceptacji instrukcji',
                 'stanowiskowych. Więcej szczegółów o nowym sposobie akceptacji instrukcji udzieli Marta Cedro.',
                 '',
                 f"Login: {user.username} (hasło bez zmian - to samo co dotychczas)",
-                f"Sekcje: {sections}",
+                roles_line,
                 '',
                 f"Zaloguj się: {link}",
             ]
@@ -381,24 +392,25 @@ class Command(BaseCommand):
                 'W profilu możesz też ustawić, który moduł otwiera się od razu po zalogowaniu.',
             ]
 
-        lines += [
-            '',
-            'Jak korzystać z BGS::DOC (w skrócie):',
-            '• Do akceptacji - instrukcje, które czekają na Twoją decyzję. Otwórz PDF, sprawdź i kliknij',
-            '  „Zaakceptuj” albo „Odrzuć…” (podaj powód; możesz dołączyć np. zrzut ekranu z uwagami).',
-            '• Przekieruj - jeśli instrukcja nie jest do Ciebie, przekaż ją innej osobie z Twojej sekcji.',
-        ]
+        lines += ['', 'Jak korzystać z BGS::DOC (w skrócie):']
+        if approver:
+            lines += [
+                '• Do akceptacji - instrukcje, które czekają na Twoją decyzję. Otwórz PDF, sprawdź i kliknij',
+                '  „Zaakceptuj” albo „Odrzuć…” (podaj powód; możesz dołączyć np. zrzut ekranu z uwagami).',
+                '• Przekieruj - jeśli instrukcja nie jest do Ciebie, przekaż ją innej osobie z Twojej sekcji.',
+            ]
         if supervisor:
             lines.append('• Jako Production Manager widzisz wszystkie instrukcje Production do akceptacji - możesz'
                          ' zdecydować sam albo wskazać osobę.')
         if shift_leader:
             lines.append('• Jako zmianowy możesz też zaakceptować instrukcje przypisane Twojemu supervisorowi -'
                          ' dostaniesz o nich mail.')
-        lines += [
-            '• Dzwonek (prawy górny róg) - powiadomienia: co czeka na Ciebie, co zostało zatwierdzone lub odrzucone.',
-            '• Instrukcje - instrukcje, które już zaakceptowałeś.',
-            '• Dokumentacja - aktualne, zatwierdzone instrukcje dla stanowisk.',
-        ]
+        if approver:
+            lines += [
+                '• Dzwonek (prawy górny róg) - powiadomienia: co czeka na Ciebie, co zostało zatwierdzone lub odrzucone.',
+                '• Instrukcje - instrukcje, które już zaakceptowałeś.',
+            ]
+        lines.append('• Dokumentacja - aktualne, zatwierdzone instrukcje dla stanowisk.')
         if production:
             lines += [
                 '• W realizacji - instrukcje z Twojego departamentu, które są w trakcie akceptacji, i na kim teraz czekają.',
@@ -407,18 +419,23 @@ class Command(BaseCommand):
             ]
             if has_ur:
                 lines.append('  Departament wybierasz w BGS::UR → profil → „Aktualne departamenty”.')
+        if approver:
+            lines += [
+                '• Urlop lub wyjazd? W profilu (imię i nazwisko w prawym górnym rogu) ustaw „Zastępstwo w akceptacji” -',
+                '  w tym czasie Twoje instrukcje trafią do wskazanej osoby z sekcji.',
+                '',
+                'Gdy instrukcja będzie czekała na Twoją akceptację, dostaniesz osobny mail.',
+            ]
+        else:
+            lines += ['', 'Gdy w Twoim departamencie zostanie wdrożona nowa instrukcja, dostaniesz osobny mail.']
         lines += [
-            '• Urlop lub wyjazd? W profilu (imię i nazwisko w prawym górnym rogu) ustaw „Zastępstwo w akceptacji” -',
-            '  w tym czasie Twoje instrukcje trafią do wskazanej osoby z sekcji.',
-            '',
-            'Gdy instrukcja będzie czekała na Twoją akceptację, dostaniesz osobny mail.',
             '',
             'Gdyby były jakieś pytania, błędy albo problemy z działaniem aplikacji, piszcie do: Szymon Żaba, 751.',
             '',
             '-',
             'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.',
         ]
-        return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production, supervisor, shift_leader)
+        return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production, supervisor, shift_leader, approver)
 
     # --- Raport ---------------------------------------------------------------------
 

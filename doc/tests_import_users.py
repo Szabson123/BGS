@@ -65,7 +65,8 @@ class ImportDocUsersTests(TestCase):
         worker.refresh_from_db()
         self.assertEqual(User.objects.count(), 1)
         self.assertEqual(worker.email, 'lukasz.zaba@firma.pl')  # pusty email uzupełniony
-        self.assertEqual(set(worker.groups.values_list('name', flat=True)), {'ur_production', 'doc_production'})
+        # zwykły pracownik produkcji z listy PRODUCTION – Operator produkcji (bez akceptacji)
+        self.assertEqual(set(worker.groups.values_list('name', flat=True)), {'ur_production', 'doc_production_operator'})
         self.assertTrue(worker.is_active)  # hasło i aktywność bez zmian
         [message] = mail.outbox
         self.assertIn('hasło bez zmian', message.body)
@@ -211,9 +212,15 @@ class ImportProductionRolesTests(TestCase):
         listed = self.make('anlis', 'Anna', 'Lis', 'ur_production')
         output = run({'PRODUCTION': ['anna.lis@firma.pl']}, '--apply')
         self.assertEqual(user_doc_groups(worker), {'doc_production_operator'})
-        self.assertEqual(user_doc_groups(listed), {'doc_production'})
+        self.assertEqual(user_doc_groups(listed), {'doc_production_operator'})
         self.assertIn('Operator produkcji (bez maila) – dopisano: 1', output)
-        self.assertEqual([m.to for m in mail.outbox], [['anna.lis@firma.pl']])
+        [message] = mail.outbox
+        self.assertEqual(message.to, ['anna.lis@firma.pl'])
+        self.assertIn('Rola: Operator produkcji', message.body)
+        self.assertIn('W realizacji', message.body)
+        self.assertNotIn('Do akceptacji', message.body)
+        self.assertNotIn('Zastępstwo w akceptacji', message.body)
+        self.assertIn('nowe instrukcje z produkcji', message.subject)
 
     def test_preview_and_no_operators_option(self):
         worker = self.make('jaope', 'Jan', 'Ope', 'ur_production')
