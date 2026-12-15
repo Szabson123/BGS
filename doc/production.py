@@ -71,7 +71,7 @@ def _mail_new_instruction(people, version) -> None:
     document = version.document
     kind = 'Nowa instrukcja' if version.version_number == 1 else 'Nowa wersja instrukcji'
     lines = [
-        f"{kind} została zatwierdzona – zapoznaj się z nią i potwierdź „Zrozumiałem” w BGS::DOC.",
+        f"{kind} została zatwierdzona - zapoznaj się z nią i potwierdź „Zrozumiałem” w BGS::DOC.",
         '',
         f"Dokument: {document.number} · {document.title}",
         f"Miejsce: {_place(document)}",
@@ -85,9 +85,9 @@ def _mail_new_instruction(people, version) -> None:
     link = app_url(NEW_INSTRUCTIONS_PATH)
     if link:
         lines += ['', f"Otwórz nowe instrukcje: {link}"]
-    lines += ['', '—', 'Wiadomość wysłana automatycznie z BGS::DOC – nie odpowiadaj na nią.']
+    lines += ['', '-', 'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.']
     send_mail_async([user.email for user in people],
-                    f"BGS::DOC – {kind.lower()}: {document.number} · {document.title} · v{version.version_number}",
+                    f"BGS::DOC - {kind.lower()}: {document.number} · {document.title} · v{version.version_number}",
                     "\n".join(lines))
 
 

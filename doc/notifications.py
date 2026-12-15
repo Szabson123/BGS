@@ -40,7 +40,7 @@ def _mail(recipients, message, version) -> None:
         '',
         f"Dokument: {document.number} · {document.title}",
         f"Miejsce: {phase.operation.family.name} / {phase.operation.name} / {phase.name}",
-        f"Wersja: v{version.version_number}" + ('' if external else f" – dodał(a) {_person(version.uploaded_by)}"),
+        f"Wersja: v{version.version_number}" + ('' if external else f" - dodał(a) {_person(version.uploaded_by)}"),
     ]
     if version.change_type_id and not external:
         lines.append(f"Typ zmiany: {version.change_type.name}")
@@ -49,9 +49,9 @@ def _mail(recipients, message, version) -> None:
     link = app_url('/doc/approvals')
     if link:
         lines += ['', f"Otwórz akceptacje: {link}"]
-    lines += ['', '—', 'Wiadomość wysłana automatycznie z BGS::DOC – nie odpowiadaj na nią.']
+    lines += ['', '-', 'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.']
     send_mail_async([user.email for user in recipients if user.is_active],
-                    f"BGS::DOC – {message}", "\n".join(lines))
+                    f"BGS::DOC - {message}", "\n".join(lines))
 
 
 def _person(user) -> str:
@@ -67,7 +67,7 @@ def notify_active_steps(version, actor=None) -> None:
                     f"{_label(version)} czeka na Twoją akceptację ({section}).", version, step, actor)
         elif is_managed(step.section):
             _create(section_managers(step.section), Kind.TO_ASSIGN,
-                    f"{_label(version)} – wskaż osobę do akceptacji ({section}).", version, step, actor)
+                    f"{_label(version)} - wskaż osobę do akceptacji ({section}).", version, step, actor)
         else:
             members = User.objects.filter(groups__name=step.section, is_active=True).distinct()
             _create(members, Kind.TO_DECIDE,
@@ -83,13 +83,13 @@ def notify_assigned(step: ApprovalStep, actor, previous=None, note: str = '') ->
     section = DOC_SECTIONS.get(step.section, step.section)
     # Kto przekazał – widać w powiadomieniu (actor)
     _create([step.assigned_to], Kind.ASSIGNED,
-            f"{_label(step.version)} – przypisano Ci akceptację ({section}){note}.", step.version, step, actor)
+            f"{_label(step.version)} - przypisano Ci akceptację ({section}){note}.", step.version, step, actor)
 
 
 def notify_version_finished(version, actor, comment: str = '') -> None:
     if version.status == version.Status.APPROVED:
         _create([version.uploaded_by], Kind.APPROVED,
-                f"{_label(version)} została zatwierdzona – operatorzy ją widzą.", version, actor=actor)
+                f"{_label(version)} została zatwierdzona - operatorzy ją widzą.", version, actor=actor)
         # Produkcja z departamentu instrukcji: „Nowe” + mail
         notify_new_instruction(version)
     else:

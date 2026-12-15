@@ -138,7 +138,7 @@ class ImportDocUsersTestModeTests(TestCase):
         self.assertEqual({tuple(m.to) for m in mail.outbox}, {('tester@firma.pl',)})
         self.assertTrue(all(not m.bcc and not m.cc for m in mail.outbox))
         subjects = sorted(m.subject for m in mail.outbox)
-        self.assertTrue(subjects[0].startswith('[TEST → anna.nowak@firma.pl] BGS::DOC – Twoje konto'))
+        self.assertTrue(subjects[0].startswith('[TEST → anna.nowak@firma.pl] BGS::DOC - Twoje konto'))
         self.assertIn('Login: jaski', next(m.body for m in mail.outbox if 'jan.kowalski' in m.subject))
         # Nic nie zapisane: nowych kont nie ma, istniejące bez grup DOC
         self.assertEqual(User.objects.count(), 1)

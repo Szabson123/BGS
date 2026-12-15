@@ -278,9 +278,9 @@ class Command(BaseCommand):
 
         lines = [f"Dzień dobry {user.first_name},", '']
         if user.is_in_change_password:
-            subject = 'BGS::DOC – Twoje konto do akceptacji instrukcji'
+            subject = 'BGS::DOC - Twoje konto do akceptacji instrukcji'
             lines += [
-                'założyliśmy Ci konto w BGS::DOC – akceptacja instrukcji stanowiskowych.',
+                'założyliśmy Ci konto w BGS::DOC - akceptacja instrukcji stanowiskowych.',
                 '',
                 f"Login: {user.username}",
                 f"Sekcje: {sections}",
@@ -288,14 +288,14 @@ class Command(BaseCommand):
                 'Jak zacząć:',
                 f"1. Wejdź na stronę BGS: {link}",
                 '2. Kliknij „Nowy użytkownik / Zapomniałem hasła”.',
-                '3. Podaj swój login i ustaw hasło – od tej chwili możesz się logować.',
+                '3. Podaj swój login i ustaw hasło - od tej chwili możesz się logować.',
             ]
         else:
-            subject = 'BGS::DOC – dostęp do akceptacji instrukcji'
+            subject = 'BGS::DOC - dostęp do akceptacji instrukcji'
             lines += [
-                'Twoje konto BGS dostało dostęp do modułu BGS::DOC – akceptacja instrukcji stanowiskowych.',
+                'Twoje konto BGS dostało dostęp do modułu BGS::DOC - akceptacja instrukcji stanowiskowych.',
                 '',
-                f"Login: {user.username} (hasło bez zmian – to samo co dotychczas)",
+                f"Login: {user.username} (hasło bez zmian - to samo co dotychczas)",
                 f"Sekcje: {sections}",
                 '',
                 f"Zaloguj się: {link}",
@@ -311,29 +311,29 @@ class Command(BaseCommand):
         lines += [
             '',
             'Jak korzystać z BGS::DOC (w skrócie):',
-            '• Do akceptacji – instrukcje, które czekają na Twoją decyzję. Otwórz PDF, sprawdź i kliknij',
+            '• Do akceptacji - instrukcje, które czekają na Twoją decyzję. Otwórz PDF, sprawdź i kliknij',
             '  „Zaakceptuj” albo „Odrzuć…” (podaj powód; możesz dołączyć np. zrzut ekranu z uwagami).',
-            '• Przekieruj – jeśli instrukcja nie jest do Ciebie, przekaż ją innej osobie z Twojej sekcji.',
-            '• Dzwonek (prawy górny róg) – powiadomienia: co czeka na Ciebie, co zostało zatwierdzone lub odrzucone.',
-            '• Instrukcje – instrukcje, które już zaakceptowałeś.',
-            '• Dokumentacja – aktualne, zatwierdzone instrukcje dla stanowisk.',
+            '• Przekieruj - jeśli instrukcja nie jest do Ciebie, przekaż ją innej osobie z Twojej sekcji.',
+            '• Dzwonek (prawy górny róg) - powiadomienia: co czeka na Ciebie, co zostało zatwierdzone lub odrzucone.',
+            '• Instrukcje - instrukcje, które już zaakceptowałeś.',
+            '• Dokumentacja - aktualne, zatwierdzone instrukcje dla stanowisk.',
         ]
         if production:
             lines += [
-                '• W realizacji – instrukcje z Twojego departamentu, które są w trakcie akceptacji, i na kim teraz czekają.',
-                '• Nowe* – nowo zatwierdzone instrukcje z Twojego departamentu: zapoznaj się i kliknij „Zrozumiałem”.',
+                '• W realizacji - instrukcje z Twojego departamentu, które są w trakcie akceptacji, i na kim teraz czekają.',
+                '• Nowe* - nowo zatwierdzone instrukcje z Twojego departamentu: zapoznaj się i kliknij „Zrozumiałem”.',
                 '  * To nie jest ścieżka akceptacji, tylko informacja, że nowa wersja instrukcji została wdrożona.',
             ]
             if has_ur:
                 lines.append('  Departament wybierasz w BGS::UR → profil → „Aktualne departamenty”.')
         lines += [
-            '• Urlop lub wyjazd? W profilu (imię i nazwisko w prawym górnym rogu) ustaw „Zastępstwo w akceptacji” –',
+            '• Urlop lub wyjazd? W profilu (imię i nazwisko w prawym górnym rogu) ustaw „Zastępstwo w akceptacji” -',
             '  w tym czasie Twoje instrukcje trafią do wskazanej osoby z sekcji.',
             '',
             'Gdy instrukcja będzie czekała na Twoją akceptację, dostaniesz osobny mail.',
             '',
-            '—',
-            'Wiadomość wysłana automatycznie z BGS::DOC – nie odpowiadaj na nią.',
+            '-',
+            'Wiadomość wysłana automatycznie z BGS::DOC - nie odpowiadaj na nią.',
         ]
         return subject, '\n'.join(lines), (user.is_in_change_password, has_ur, production)
 
