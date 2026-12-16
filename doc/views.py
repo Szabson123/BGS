@@ -858,8 +858,15 @@ class OperatorDocumentsView(APIView):
         return Response(OperatorDocumentSerializer(documents, many=True).data)
 
 
+# Panel stanowiska: droga od pozycji słownika do jej dokumentów (zawężanie list do fabryki / departamentu)
+SCOPED_DOCUMENTS_PATH = {Family: 'phase__operation__family', Operation: 'phase__operation', Phase: 'phase'}
+
+
 class OperatorDictionaryView(APIView):
-    """Panel stanowiska: aktywne rodziny / operacje (?family=) / fazy (?operation=) / fabryki / departamenty – tylko do odczytu, bez logowania."""
+    """
+    Panel stanowiska: aktywne rodziny / operacje (?family=) / fazy (?operation=) / fabryki / departamenty – tylko do
+    odczytu, bez logowania. Rodziny, operacje i fazy z ?factory= / ?department= – tylko te z instrukcjami z zakresu.
+    """
     authentication_classes = []
     permission_classes = [AllowAny]
     model = None
@@ -878,7 +885,24 @@ class OperatorDictionaryView(APIView):
             if not parent_id or not str(parent_id).isdigit():
                 return Response([])
             queryset = queryset.filter(**{f"{self.parent_field}_id": parent_id, f"{self.parent_field}__is_active": True})
+        if self.model in SCOPED_DOCUMENTS_PATH:
+            queryset = self._only_with_documents_in_scope(queryset, request.query_params)
         return Response(self.serializer_class(queryset, many=True).data)
+
+    def _only_with_documents_in_scope(self, queryset, params):
+        """
+        Wybrana fabryka / departament (?factory=, ?department=): tylko rodziny, operacje i fazy, w których są
+        zatwierdzone instrukcje z tego zakresu – operator nie wybierze miejsca, w którym nic mu się nie pokaże.
+        """
+        scope = {f'{param}_id': int(params[param]) for param in ('factory', 'department')
+                 if str(params.get(param, '')).strip().isdigit()}
+        if not scope:
+            return queryset
+        documents = Document.objects.filter(
+            phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED,
+            **{SCOPED_DOCUMENTS_PATH[self.model]: OuterRef('pk')}, **scope,
+        )
+        return queryset.filter(Exists(documents))
 
 
 @method_decorator(xframe_options_sameorigin, name='dispatch')

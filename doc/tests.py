@@ -391,6 +391,37 @@ class DocApiTests(APITestCase):
         # Puste / błędne wartości filtra są ignorowane
         self.assertEqual(ids('&factory=&department=abc'), {first['id'], second['id']})
 
+    def test_operator_lists_narrowed_to_factory_and_department(self):
+        """Po wyborze fabryki / departamentu listy rodzin, operacji i faz mają tylko miejsca z instrukcjami z zakresu."""
+        other_department = Department.objects.create(name='Lakiernia')
+        other_family = Family.objects.create(name='Pizze')
+        other_operation = Operation.objects.create(family=other_family, name='Pieczenie')
+        other_phase = Phase.objects.create(operation=other_operation, name='Wyjmowanie')
+        Phase.objects.create(operation=self.phase.operation, name='Pusta faza')
+
+        first = self.create_document().json()
+        second = self.create_document().json()
+        pending = self.create_document().json()  # niezatwierdzona – nie liczy się
+        Document.objects.filter(pk=second['id']).update(phase=other_phase, department=other_department)
+        Document.objects.filter(pk=pending['id']).update(phase=other_phase)
+        DocumentVersion.objects.filter(document_id__in=[first['id'], second['id']]).update(status='APPROVED')
+
+        self.client.force_authenticate(None)
+        names = lambda url: [item['name'] for item in self.client.get(url).json()]
+        # Bez zakresu – wszystkie aktywne, jak dotąd
+        self.assertEqual(names('/api/doc/operator/families/'), ['Kebaby', 'Pizze'])
+        self.assertEqual(names(f'/api/doc/operator/families/?department={other_department.id}'), ['Pizze'])
+        self.assertEqual(names(f'/api/doc/operator/families/?department={self.department.id}'), ['Kebaby'])
+        self.assertEqual(
+            names(f'/api/doc/operator/families/?factory={self.factory.id}&department={self.department.id}'), ['Kebaby'])
+        operation_id = self.phase.operation_id
+        self.assertEqual(names(f'/api/doc/operator/phases/?operation={operation_id}'),
+                         ['Pusta faza', 'Wydanie dla klienta'])
+        self.assertEqual(names(f'/api/doc/operator/phases/?operation={operation_id}&department={self.department.id}'),
+                         ['Wydanie dla klienta'])
+        self.assertEqual(names(f'/api/doc/operator/operations/?family={other_family.id}&department={self.department.id}'),
+                         [])
+
     def test_approval_path_validation(self):
         self.assertEqual(self.create_document(path=()).status_code, 400)
         self.assertEqual(self.create_document(path=('doc_quality', 'doc_quality')).status_code, 400)
