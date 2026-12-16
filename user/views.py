@@ -16,8 +16,9 @@ from .serializers import (
     FirstPasswordSetSerializer,
     ResetUserPasswordSerializer,
     MainPageSerializer,
+    SessionPreferenceSerializer,
 )
-from .services import build_auth_user_payload
+from .services import build_auth_user_payload, apply_session_preference
 
 from rest_framework.authentication import BasicAuthentication, SessionAuthentication
 
@@ -43,6 +44,7 @@ class LoginAPIView(APIView):
             )
 
         login(request, user)
+        apply_session_preference(request, user)
 
         return Response(build_auth_user_payload(user))
 
@@ -80,6 +82,22 @@ class MainPageAPIView(APIView):
 
         request.user.main_page = serializer.validated_data['main_page']
         request.user.save(update_fields=['main_page'])
+
+        return Response(build_auth_user_payload(request.user))
+
+
+class SessionPreferenceAPIView(APIView):
+    """"Nigdy nie zostawaj zalogowany" – wylogowanie po zamknięciu przeglądarki."""
+    permission_classes = [IsAuthenticated]
+
+    def patch(self, request):
+        serializer = SessionPreferenceSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        request.user.never_stay_logged_in = serializer.validated_data['never_stay_logged_in']
+        request.user.save(update_fields=['never_stay_logged_in'])
+        # Od razu dotyczy też bieżącej sesji, nie dopiero następnego logowania
+        apply_session_preference(request, request.user)
 
         return Response(build_auth_user_payload(request.user))
 

@@ -22,6 +22,10 @@ class MainPageSerializer(serializers.Serializer):
         return value
 
 
+class SessionPreferenceSerializer(serializers.Serializer):
+    never_stay_logged_in = serializers.BooleanField()
+
+
 class CreateUserByAdminSerializer(serializers.ModelSerializer):
     first_name = serializers.CharField(write_only=True, required=True)
     last_name = serializers.CharField(write_only=True, required=True)

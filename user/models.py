@@ -11,6 +11,8 @@ class CustomUser(AbstractUser):
     main_page = models.CharField(choices=MODULE_CHOICES, max_length=255, default=DEFAULT_MODULE)
     is_active = models.BooleanField(default=False)
     is_in_change_password = models.BooleanField(default=True)
+    # Gdy True, sesja kończy się po zamknięciu przeglądarki (ciasteczko sesyjne bez daty wygaśnięcia)
+    never_stay_logged_in = models.BooleanField(default=False)
 
     def __str__(self):
         return self.username

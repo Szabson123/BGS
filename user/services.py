@@ -29,4 +29,10 @@ def build_auth_user_payload(user) -> dict:
         "groups": list(user.groups.values_list('name', flat=True)),
         "modules": get_user_modules(user),
         "is_superuser": user.is_superuser,
+        "never_stay_logged_in": user.never_stay_logged_in,
     }
+
+
+def apply_session_preference(request, user) -> None:
+    """Ciasteczko sesyjne (wygasa po zamknięciu przeglądarki) albo domyślny czas życia sesji."""
+    request.session.set_expiry(0 if user.never_stay_logged_in else None)
