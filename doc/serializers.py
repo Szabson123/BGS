@@ -142,35 +142,44 @@ def serialize_steps(version, user=None) -> list[dict]:
     """Kroki ścieżki akceptacji wersji (approval_steps powinny być prefetchowane). `user` – do flagi can_reassign."""
     active_ids = {step.id for step in version.active_steps()}
     return [
-        {
-            'id': step.id,
-            'order': step.order,
-            'section': step.section,
-            'section_label': DOC_SECTIONS.get(step.section, step.section),
-            'status': step.status,
-            'is_active': step.id in active_ids,
-            'is_managed': is_managed(step.section),
-            'assigned_to_id': step.assigned_to_id,
-            'assigned_to_name': user_display_name(step.assigned_to),
-            'substitute_for_name': substitute_for_name(step),
-            'assigned_at': step.assigned_at,
-            'can_reassign': bool(user and can_reassign_step(user, step, version)),
-            'assignment_log': serialize_assignment_log(step),
-            'decided_by_name': user_display_name(step.decided_by),
-            'decided_at': step.decided_at,
-            'comment': step.comment,
-            'attachments': [
-                {
-                    'id': attachment.id,
-                    'original_filename': attachment.original_filename,
-                    'is_image': attachment.is_image,
-                    'url': f"/api/doc/step-attachments/{attachment.id}/file/",
-                }
-                for attachment in step.attachments.all()
-            ],
-        }
+        _step_payload(step, step.id in active_ids, bool(user and can_reassign_step(user, step, version)))
         for step in version.approval_steps.all()
     ]
+
+
+def serialize_revision_steps(revision) -> list[dict]:
+    """Kroki zamkniętej rundy – tylko do wglądu (nic w nich nie czeka i nie da się ich przekazać)."""
+    return [_step_payload(step, False, False) for step in revision.approval_steps.all()]
+
+
+def _step_payload(step, is_active: bool, can_reassign: bool) -> dict:
+    return {
+        'id': step.id,
+        'order': step.order,
+        'section': step.section,
+        'section_label': DOC_SECTIONS.get(step.section, step.section),
+        'status': step.status,
+        'is_active': is_active,
+        'is_managed': is_managed(step.section),
+        'assigned_to_id': step.assigned_to_id,
+        'assigned_to_name': user_display_name(step.assigned_to),
+        'substitute_for_name': substitute_for_name(step),
+        'assigned_at': step.assigned_at,
+        'can_reassign': can_reassign,
+        'assignment_log': serialize_assignment_log(step),
+        'decided_by_name': user_display_name(step.decided_by),
+        'decided_at': step.decided_at,
+        'comment': step.comment,
+        'attachments': [
+            {
+                'id': attachment.id,
+                'original_filename': attachment.original_filename,
+                'is_image': attachment.is_image,
+                'url': f"/api/doc/step-attachments/{attachment.id}/file/",
+            }
+            for attachment in step.attachments.all()
+        ],
+    }
 
 
 def external_pdf_url(version):
@@ -189,6 +198,52 @@ def version_pdf_url(version):
     return None
 
 
+def serialize_revision(revision) -> dict:
+    pdf_url = f"/api/doc/revisions/{revision.id}/file/?variant=pdf" if revision.pdf_file else None
+    return {
+        'id': revision.id,
+        'round': revision.round,
+        'original_filename': revision.original_filename,
+        'file_url': f"/api/doc/revisions/{revision.id}/file/",
+        'pdf_url': pdf_url,
+        'change_description': revision.change_description,
+        'withdrawn_by_name': user_display_name(revision.withdrawn_by),
+        'withdrawn_at': revision.withdrawn_at,
+        'reason': revision.reason,
+        'resubmitted_by_name': user_display_name(revision.resubmitted_by),
+        'resubmitted_at': revision.resubmitted_at,
+        'approval_steps': serialize_revision_steps(revision),
+    }
+
+
+def revision_path(revision) -> list[str]:
+    """Sekcje ścieżki zamkniętej rundy w kolejności kroków – ta sama ścieżka obowiązuje po poprawie."""
+    return [step.section for step in sorted(revision.approval_steps.all(), key=lambda s: (s.order, s.id))]
+
+
+def revision_assignees(revision) -> dict:
+    """Osoby wybrane przez twórcę w zamkniętej rundzie (sekcja -> {id, name}) – podpowiedź przy ponownej wysyłce."""
+    chosen = {}
+    for step in revision.approval_steps.all():
+        created = next((entry for entry in step.assignment_log.all()
+                        if entry.reason == StepAssignmentLog.Reason.CREATED), None)
+        person = created.to_user if created else step.assigned_to
+        if person:
+            chosen[step.section] = {'id': person.id, 'name': user_display_name(person)}
+    return chosen
+
+
+def can_withdraw_version(user, version) -> bool:
+    """Wycofać do poprawy można wersję w akceptacji (także po części zatwierdzeń) – dodający i administrator."""
+    return bool(user and version.status == DocumentVersion.Status.PENDING and not is_external(user)
+                and can_add_documents(user))
+
+
+def can_resubmit_version(user, version) -> bool:
+    return bool(user and version.status == DocumentVersion.Status.WITHDRAWN and not is_external(user)
+                and can_add_documents(user))
+
+
 class DocumentVersionSerializer(serializers.ModelSerializer):
     status_display = serializers.CharField(source='get_status_display', read_only=True)
     uploaded_by_name = serializers.SerializerMethodField()
@@ -199,6 +254,12 @@ class DocumentVersionSerializer(serializers.ModelSerializer):
     conversion_status_display = serializers.CharField(source='get_conversion_status_display', read_only=True)
     can_retry_conversion = serializers.SerializerMethodField()
     change_type = serializers.SerializerMethodField()
+    revisions = serializers.SerializerMethodField()
+    round = serializers.SerializerMethodField()
+    can_withdraw = serializers.SerializerMethodField()
+    can_resubmit = serializers.SerializerMethodField()
+    resubmit_path = serializers.SerializerMethodField()
+    resubmit_assignees = serializers.SerializerMethodField()
 
     class Meta:
         model = DocumentVersion
@@ -207,7 +268,38 @@ class DocumentVersionSerializer(serializers.ModelSerializer):
             'status', 'status_display', 'uploaded_by_name', 'created_at',
             'decided_by_name', 'decided_at', 'decision_comment', 'approval_steps',
             'pdf_url', 'conversion_status', 'conversion_status_display', 'conversion_error', 'can_retry_conversion',
+            'round', 'revisions', 'can_withdraw', 'can_resubmit', 'resubmit_path', 'resubmit_assignees',
         ]
+
+    def _user(self):
+        request = self.context.get('request')
+        return request.user if request else None
+
+    def _revisions(self, obj):
+        return list(obj.revisions.all())
+
+    def get_revisions(self, obj):
+        return [serialize_revision(revision) for revision in self._revisions(obj)]
+
+    def get_round(self, obj):
+        """Bieżąca runda akceptacji (1 – wersja nie była wycofywana)."""
+        return len(self._revisions(obj)) + (0 if obj.status == DocumentVersion.Status.WITHDRAWN else 1)
+
+    def get_can_withdraw(self, obj):
+        return can_withdraw_version(self._user(), obj)
+
+    def get_can_resubmit(self, obj):
+        return can_resubmit_version(self._user(), obj)
+
+    def get_resubmit_path(self, obj):
+        if obj.status != DocumentVersion.Status.WITHDRAWN or not self._revisions(obj):
+            return []
+        return revision_path(self._revisions(obj)[-1])
+
+    def get_resubmit_assignees(self, obj):
+        if obj.status != DocumentVersion.Status.WITHDRAWN or not self._revisions(obj):
+            return {}
+        return revision_assignees(self._revisions(obj)[-1])
 
     def get_pdf_url(self, obj):
         return version_pdf_url(obj)
@@ -325,6 +417,10 @@ def _validate_has_no_pending(document):
         raise serializers.ValidationError(
             {'detail': 'Poprzednia wersja tego dokumentu czeka jeszcze na akceptację.'}
         )
+    if document.versions.filter(status=DocumentVersion.Status.WITHDRAWN).exists():
+        raise serializers.ValidationError(
+            {'detail': 'Poprzednia wersja tego dokumentu jest wycofana do poprawy – popraw ją i wyślij ponownie.'}
+        )
 
 
 class ApprovalPathField(serializers.Field):
@@ -405,6 +501,15 @@ def _create_version(document, file, change_description, approval_path, user, ass
         change_type=change_type,
         uploaded_by=user,
     )
+    create_approval_steps(version, approval_path, user, assignees)
+    if needs_conversion(version.original_filename):
+        request_conversion(version)
+    notify_active_steps(version, actor=user)
+    return version
+
+
+def create_approval_steps(version, approval_path, user, assignees=None) -> None:
+    """Kroki ścieżki od pierwszej sekcji z osobami wybranymi przez twórcę (z uwzględnieniem zastępstw)."""
     chosen = assignees or {}
     # Wybrana osoba, która ma dziś zastępstwo – krok od razu trafia do zastępcy
     actual = {section: resolve_assignee(person, section)[0] for section, person in chosen.items()}
@@ -427,10 +532,6 @@ def _create_version(document, file, change_description, approval_path, user, ass
             log.append(StepAssignmentLog(step=step, from_user=person, to_user=step.assigned_to, by_user=user,
                                          reason=Reason.SUBSTITUTE, comment='Wybrana osoba ma zastępstwo'))
     StepAssignmentLog.objects.bulk_create(log)
-    if needs_conversion(version.original_filename):
-        request_conversion(version)
-    notify_active_steps(version, actor=user)
-    return version
 
 
 def _find_or_new(model, name, label, **parent):

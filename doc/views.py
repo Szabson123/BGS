@@ -23,8 +23,9 @@ from rest_framework.views import APIView
 from user.services import generate_unique_username
 from .models import (
     Family, Operation, Phase, Factory, Department, Document, DocumentVersion, ApprovalStep, ApprovalStepAttachment,
-    Notification, ChangeType, StepAssignmentLog, Substitution, NewInstructionNotice,
+    Notification, ChangeType, StepAssignmentLog, Substitution, NewInstructionNotice, VersionRevision,
 )
+from .withdrawal import ResubmitSerializer, withdraw_version
 from . import conversion
 from .notifications import notify_active_steps, notify_assigned, notify_version_finished, mark_step_read
 from .permissions import (HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments, CanBrowseDocuments,
@@ -42,7 +43,8 @@ from .serializers import (
     DocumentListSerializer, DocumentDetailSerializer, DocumentCreateSerializer, DocumentVersionCreateSerializer,
     DocumentPlaceSerializer,
     OperatorDocumentSerializer, PendingApprovalSerializer, NotificationSerializer, ChangeTypeSerializer,
-    can_reassign_step, can_decide_step, reassign_reason, user_display_name,
+    can_reassign_step, can_decide_step, reassign_reason, user_display_name, can_withdraw_version,
+    can_resubmit_version,
     DocUserSerializer, DocUserGroupsSerializer, DocUserCreateSerializer,
 )
 
@@ -142,6 +144,14 @@ def _steps_prefetch():
     )
 
 
+def _revisions_prefetch():
+    """Zamknięte rundy akceptacji (wycofania do poprawy) z ich krokami."""
+    return Prefetch(
+        'revisions',
+        queryset=VersionRevision.objects.select_related('withdrawn_by', 'resubmitted_by').prefetch_related(_steps_prefetch()),
+    )
+
+
 DOCUMENTS_PAGE_SIZE = 50
 DOCUMENTS_MAX_PAGE_SIZE = 200
 
@@ -168,7 +178,7 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
 
     def get_permissions(self):
         # Dodawanie dokumentów i wersji – tylko dodający i administratorzy
-        if self.action in ('create', 'add_version', 'place'):
+        if self.action in ('create', 'add_version', 'place', 'withdraw_version', 'resubmit_version'):
             return [CanAddDocuments()]
         return super().get_permissions()
 
@@ -180,7 +190,7 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
             .prefetch_related(Prefetch(
                 'versions',
                 queryset=DocumentVersion.objects.select_related('uploaded_by', 'decided_by', 'change_type')
-                .prefetch_related(_steps_prefetch()),
+                .prefetch_related(_steps_prefetch(), _revisions_prefetch()),
             ))
             .annotate(
                 latest_status=Subquery(latest.values('status')[:1]),
@@ -190,9 +200,10 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         )
         user = self.request.user
         if not can_add_documents(user):
-            # Akceptujący: tylko instrukcje, w których sam zatwierdził krok (dowolnej wersji)
+            # Akceptujący: tylko instrukcje, w których sam zatwierdził krok (dowolnej wersji, także wycofanej rundy)
             approved_by_user = ApprovalStep.objects.filter(
-                version__document=OuterRef('pk'), decided_by=user, status=ApprovalStep.Status.APPROVED,
+                Q(version__document=OuterRef('pk')) | Q(revision__version__document=OuterRef('pk')),
+                decided_by=user, status=ApprovalStep.Status.APPROVED,
             )
             queryset = queryset.filter(Exists(approved_by_user))
         elif self.action == 'list':
@@ -293,6 +304,55 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         detail = self.get_queryset().get(pk=document.pk)
         return Response(DocumentDetailSerializer(detail, context={'request': request}).data,
                         status=status.HTTP_201_CREATED)
+
+    def _locked_version(self, document, version_id):
+        version = (DocumentVersion.objects.select_for_update()
+                   .filter(document=document, pk=_int_param(version_id, 0)).first())
+        if not version:
+            raise Http404
+        return version
+
+    def _detail_response(self, request, document):
+        detail = self.get_queryset().get(pk=document.pk)
+        return Response(DocumentDetailSerializer(detail, context={'request': request}).data)
+
+    @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>\d+)/withdraw')
+    def withdraw_version(self, request, pk=None, version_id=None):
+        """„Wycofaj do poprawy” (body: reason) – wersja w akceptacji wraca do dodającego, akceptacje się zerują."""
+        document = self.get_object()
+        reason = str(request.data.get('reason', '')).strip()
+        if not reason:
+            return Response({'reason': ['Napisz, co trzeba poprawić.']}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            version = self._locked_version(document, version_id)
+            if not can_withdraw_version(request.user, version):
+                return Response({'detail': 'Wycofać można tylko wersję, która czeka na akceptację.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            withdraw_version(version, request.user, reason)
+        return self._detail_response(request, document)
+
+    @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>\d+)/resubmit')
+    def resubmit_version(self, request, pk=None, version_id=None):
+        """
+        Poprawiona wersja wraca do akceptacji – nowa runda. Body jak przy dodawaniu: file?, title, change_description,
+        approval_path / change_type, assignees, a z polem factory także miejsce (phase albo family/operation/*_name,
+        factory, department) – wszystko zapisuje się razem albo wcale.
+        """
+        document = self.get_object()
+        with transaction.atomic():
+            version = self._locked_version(document, version_id)
+            if not can_resubmit_version(request.user, version):
+                return Response({'detail': 'Ta wersja nie jest wycofana do poprawy.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            place = DocumentPlaceSerializer(document, data=request.data) if 'factory' in request.data else None
+            if place:
+                place.is_valid(raise_exception=True)
+            serializer = ResubmitSerializer(data=request.data, context={'request': request, 'version': version})
+            serializer.is_valid(raise_exception=True)
+            if place:
+                place.save()
+            serializer.save()
+        return self._detail_response(request, document)
 
     @action(detail=True, methods=['patch'])
     def place(self, request, pk=None):
@@ -620,10 +680,13 @@ class NewInstructionAckView(APIView):
 
 
 def _can_see_unapproved(user, version) -> bool:
-    """Niezatwierdzoną wersję (i notatki do niej) widzą dodający, administrator i sekcje z jej ścieżki."""
+    """Niezatwierdzoną wersję (i notatki do niej) widzą dodający, administrator i sekcje z jej ścieżki
+    (także z rund zamkniętych wycofaniem do poprawy)."""
     if can_add_documents(user):
         return True
-    path_sections = set(version.approval_steps.values_list('section', flat=True))
+    path_sections = set(
+        ApprovalStep.objects.filter(Q(version=version) | Q(revision__version=version)).values_list('section', flat=True)
+    )
     return bool(path_sections & user_sections(user))
 
 
@@ -633,8 +696,9 @@ class StepAttachmentFileView(APIView):
     permission_classes = [HasDocAccess]
 
     def get(self, request, attachment_id):
-        attachment = get_object_or_404(ApprovalStepAttachment.objects.select_related('step__version'), pk=attachment_id)
-        if not _can_see_unapproved(request.user, attachment.step.version):
+        attachment = get_object_or_404(
+            ApprovalStepAttachment.objects.select_related('step__version', 'step__revision__version'), pk=attachment_id)
+        if not _can_see_unapproved(request.user, attachment.step.owner_version):
             raise Http404
         try:
             file = attachment.file.open('rb')
@@ -666,6 +730,28 @@ class DocumentVersionFileView(APIView):
             source, filename = version.pdf_file, f"{os.path.splitext(version.original_filename)[0]}.pdf"
         else:
             source, filename = version.file, version.original_filename
+        try:
+            file = source.open('rb')
+        except FileNotFoundError:
+            raise Http404
+        return FileResponse(file, as_attachment=False, filename=filename)
+
+
+@method_decorator(xframe_options_sameorigin, name='dispatch')
+class RevisionFileView(APIView):
+    """Plik (?variant=pdf – PDF) z rundy zamkniętej wycofaniem do poprawy – jak niezatwierdzona wersja."""
+    permission_classes = [HasDocAccess]
+
+    def get(self, request, revision_id):
+        revision = get_object_or_404(VersionRevision.objects.select_related('version__document'), pk=revision_id)
+        if not _can_see_unapproved(request.user, revision.version):
+            raise Http404
+        if request.query_params.get('variant') == 'pdf':
+            if not revision.pdf_file:
+                raise Http404
+            source, filename = revision.pdf_file, f"{os.path.splitext(revision.original_filename)[0]}.pdf"
+        else:
+            source, filename = revision.file, revision.original_filename
         try:
             file = source.open('rb')
         except FileNotFoundError:
@@ -842,7 +928,7 @@ class VerifyDocumentView(APIView):
 
         current = (document.versions.filter(status=DocumentVersion.Status.APPROVED)
                    .order_by('-version_number').first())
-        if scanned_version.status == DocumentVersion.Status.PENDING:
+        if scanned_version.status in (DocumentVersion.Status.PENDING, DocumentVersion.Status.WITHDRAWN):
             result = 'pending'
         elif scanned_version.status == DocumentVersion.Status.REJECTED:
             result = 'rejected'

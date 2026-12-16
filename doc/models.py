@@ -132,6 +132,8 @@ class DocumentVersion(BaseModel):
         PENDING = 'PENDING', 'Oczekuje na akceptację'
         APPROVED = 'APPROVED', 'Zatwierdzona'
         REJECTED = 'REJECTED', 'Odrzucona'
+        # Dodający cofnął wersję z akceptacji, żeby ją poprawić – po poprawie wraca do akceptacji (nowa runda)
+        WITHDRAWN = 'WITHDRAWN', 'Wycofana do poprawy'
 
     document = models.ForeignKey(Document, on_delete=models.CASCADE, related_name='versions')
     version_number = models.PositiveIntegerField()
@@ -185,14 +187,60 @@ class DocumentVersion(BaseModel):
         return [step for step in pending if step.order == first_order]
 
 
+def revision_upload_to(instance, filename):
+    return os.path.join('doc', 'documents', str(instance.version.document_id),
+                        f"v{instance.version.version_number}", f"runda{instance.round}", filename)
+
+
+class VersionRevision(models.Model):
+    """
+    Zamknięta runda akceptacji wersji – zapis stanu w chwili „Wycofaj do poprawy”: plik, opis, powód
+    i kroki tej rundy (ApprovalStep.revision; decyzje, notatki i historia przypisań zostają przy krokach).
+    Wersja zachowuje numer, po poprawie dostaje nowe kroki od pierwszej sekcji.
+    """
+    version = models.ForeignKey(DocumentVersion, on_delete=models.CASCADE, related_name='revisions')
+    round = models.PositiveIntegerField()
+    # Plik i PDF z tej rundy – ta sama ścieżka w magazynie co wtedy (pliki się nie kopiuje ani nie usuwa)
+    file = models.FileField(upload_to=revision_upload_to, max_length=255)
+    pdf_file = models.FileField(upload_to=revision_upload_to, max_length=255, blank=True)
+    original_filename = models.CharField(max_length=255)
+    change_description = models.TextField(blank=True)
+    withdrawn_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    withdrawn_at = models.DateTimeField()
+    reason = models.TextField()
+    # Kto i kiedy wysłał poprawioną wersję (puste, dopóki wersja czeka na poprawę)
+    resubmitted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+'
+    )
+    resubmitted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['round']
+        constraints = [
+            models.UniqueConstraint(fields=['version', 'round'], name='doc_revision_unique_round'),
+        ]
+
+    def __str__(self):
+        return f"{self.version} · runda {self.round}"
+
+
 class ApprovalStep(BaseModel):
     """Krok ścieżki akceptacji wersji – decyduje dowolna osoba z danej sekcji (grupa doc_quality / doc_bhp / ...)."""
     class Status(models.TextChoices):
         PENDING = 'PENDING', 'Oczekuje'
         APPROVED = 'APPROVED', 'Zatwierdzony'
         REJECTED = 'REJECTED', 'Odrzucony'
+        # Krok czekał na decyzję, gdy wersję wycofano do poprawy
+        WITHDRAWN = 'WITHDRAWN', 'Unieważniony (wycofanie)'
 
-    version = models.ForeignKey(DocumentVersion, on_delete=models.CASCADE, related_name='approval_steps')
+    # Kroki bieżącej rundy wiszą na wersji; po wycofaniu przechodzą do rundy (version=None, revision=...),
+    # więc wszystkie zapytania o version.approval_steps widzą tylko bieżącą rundę
+    version = models.ForeignKey(
+        DocumentVersion, on_delete=models.CASCADE, null=True, blank=True, related_name='approval_steps'
+    )
+    revision = models.ForeignKey(
+        VersionRevision, on_delete=models.CASCADE, null=True, blank=True, related_name='approval_steps'
+    )
     order = models.PositiveIntegerField()
     section = models.CharField(max_length=50)
     status = models.CharField(max_length=20, choices=Status, default=Status.PENDING)
@@ -216,8 +264,13 @@ class ApprovalStep(BaseModel):
             models.UniqueConstraint(fields=['version', 'section'], name='doc_step_unique_section_in_version'),
         ]
 
+    @property
+    def owner_version(self):
+        """Wersja kroku – także kroku z zamkniętej rundy."""
+        return self.version if self.version_id else self.revision.version
+
     def __str__(self):
-        return f"{self.version} · {self.order}. {self.section} ({self.status})"
+        return f"{self.owner_version} · {self.order}. {self.section} ({self.status})"
 
 
 def step_attachment_upload_to(instance, filename):

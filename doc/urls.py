@@ -13,7 +13,7 @@ from .views import (
     OperatorDocumentsView, DocUserViewSet, ConversionCallbackView, RetryConversionView,
     AssignStepView, SectionPeopleView, ChangeTypeViewSet, NotificationsView, NotificationReadView, OperatorDictionaryView, OperatorVersionFileView,
     SubstitutionsView, SubstitutionDetailView, SubstitutionCandidatesView,
-    ProductionInProgressView, NewInstructionsView, NewInstructionAckView,
+    ProductionInProgressView, NewInstructionsView, NewInstructionAckView, RevisionFileView,
 )
 
 router = DefaultRouter()
@@ -46,6 +46,7 @@ urlpatterns = [
     # Sprawdzenie aktualności wydruku po zeskanowaniu kodu DataMatrix – publiczne
     path('verify/', VerifyDocumentView.as_view(), name='doc-verify'),
     path('versions/<int:version_id>/file/', DocumentVersionFileView.as_view(), name='doc-version-file'),
+    path('revisions/<int:revision_id>/file/', RevisionFileView.as_view(), name='doc-revision-file'),
     path('versions/<int:version_id>/convert/', RetryConversionView.as_view(), name='doc-version-convert'),
     path('versions/<int:version_id>/conversion-callback/', ConversionCallbackView.as_view(),
          name='doc-conversion-callback'),
