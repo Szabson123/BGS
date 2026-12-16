@@ -1236,8 +1236,11 @@ class DocExternalTests(APITestCase):
 
     def setUp(self):
         self.setUp_base()
+        from .models import ExternalCompany
         self.external = make_user('firma', 'doc_external')
         self.other_external = make_user('firma2', 'doc_external')
+        ExternalCompany.objects.create(name='Firma', user=self.external)
+        ExternalCompany.objects.create(name='Firma 2', user=self.other_external)
         User.objects.filter(pk=self.external.pk).update(email='firma@zewn.test')
         User.objects.filter(pk=self.author.pk).update(first_name='Jan', last_name='Kowalski')
         patcher = mock.patch('BGS.mailing.start_background', lambda target, *args: target(*args))
@@ -1316,24 +1319,34 @@ class DocExternalTests(APITestCase):
         self.client.force_authenticate(self.external)
         self.assertEqual(self.client.get(f'/api/doc/versions/{other}/file/').status_code, 404)
 
-    def test_mail_to_external_has_no_author_name(self):
-        self.send_to_external()
+    def test_mail_to_external_has_no_instruction_data(self):
+        document, _ = self.send_to_external()
         external_mail = [m for m in mail.outbox if 'firma@zewn.test' in m.bcc]
         self.assertEqual(len(external_mail), 1)
-        self.assertIn('Kebaby', external_mail[0].body)
-        self.assertNotIn('Kowalski', external_mail[0].body)
+        message = external_mail[0]
+        self.assertEqual(message.subject, 'Instrukcja do akceptacji')
+        text = message.subject + message.body
+        for secret in ('Kebaby', 'Kowalski', document['number'], document['title'], 'http', 'BGS::DOC'):
+            self.assertNotIn(secret, text)
+        self.assertEqual(message.bcc, ['firma@zewn.test'])  # osobny mail – nie razem z pracownikami
 
-    def test_external_rank_is_exclusive_and_not_a_section_in_admin(self):
+    def test_outsourcing_cannot_be_given_in_users_panel(self):
+        """Konto firmy powstaje tylko w „Firmy zewnętrzne” – w „Użytkownicy i role” roli nie da się nadać."""
         self.client.force_authenticate(self.admin)
-        response = self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
-                                     {'roles': ['doc_external', 'doc_author']}, format='json')
+        for payload in ({'roles': ['doc_external']}, {'roles': ['doc_external', 'doc_author']},
+                        {'sections': ['doc_external']}):
+            response = self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/', payload, format='json')
+            self.assertEqual(response.status_code, 400, payload)
+        response = self.client.post('/api/doc/admin/users/', {'first_name': 'A', 'last_name': 'B',
+                                                              'roles': ['doc_external']}, format='json')
         self.assertEqual(response.status_code, 400)
-        response = self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
-                                     {'roles': ['doc_external'], 'sections': []}, format='json')
-        self.assertEqual(response.status_code, 200, response.content)
-        self.assertEqual((response.json()['roles'], response.json()['sections']), (['doc_external'], []))
-        self.assertEqual(self.client.patch(f'/api/doc/admin/users/{self.ur_only.id}/',
-                                           {'sections': ['doc_external']}, format='json').status_code, 400)
+        self.assertFalse(User.objects.filter(groups__name='doc_external').exclude(
+            pk__in=[self.external.pk, self.other_external.pk]).exists())
+        # Konta firm nie ma na liście i nie da się go zmienić
+        listed = self.client.get('/api/doc/admin/users/').json()
+        self.assertNotIn(self.external.id, [user['id'] for user in listed])
+        response = self.client.patch(f'/api/doc/admin/users/{self.external.id}/', {'roles': ['doc_admin']}, format='json')
+        self.assertEqual(response.status_code, 404)
 
 
 @override_settings(MEDIA_ROOT=TEMP_MEDIA)

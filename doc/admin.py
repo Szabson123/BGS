@@ -1,6 +1,7 @@
 from django.contrib import admin
 
 from .models import (ApprovalStep, ApprovalStepAttachment, ChangeType, Document, DocumentVersion,
+                     ExternalCompany, ExternalCompanyEmail,
                      Factory, Family, Operation, Phase, StepAssignmentLog, Substitution)
 
 
@@ -114,3 +115,19 @@ class SubstitutionAdmin(admin.ModelAdmin):
     search_fields = ['user__username', 'user__last_name', 'substitute__username', 'substitute__last_name']
     raw_id_fields = ['user', 'substitute']
     readonly_fields = ['created_at', 'applied_at', 'returned_at']
+
+
+class ExternalCompanyEmailInline(admin.TabularInline):
+    model = ExternalCompanyEmail
+    extra = 0
+
+
+@admin.register(ExternalCompany)
+class ExternalCompanyAdmin(admin.ModelAdmin):
+    """Podgląd – firmy zakłada się w BGS::DOC (Panel → Firmy zewnętrzne), żeby konto miało właściwą rolę."""
+    list_display = ('name', 'user', 'is_active')
+    readonly_fields = ('user',)
+    inlines = [ExternalCompanyEmailInline]
+
+    def has_add_permission(self, request):
+        return False

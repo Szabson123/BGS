@@ -13,7 +13,7 @@ from .models import (
 )
 from .roles import (
     DOC_ROLES, DOC_SECTIONS, DOC_MANAGERS, INTERNAL_SECTIONS, can_add_documents, is_managed, is_doc_admin, is_external,
-    managed_sections,
+    managed_sections, ROLE_EXTERNAL,
     member_sections, requires_assignee, section_people, user_sections,
 )
 from .notifications import notify_active_steps
@@ -804,8 +804,12 @@ class DocUserSerializer(serializers.ModelSerializer):
         return sorted(self._doc_groups(obj) & set(DOC_MANAGERS))
 
 
+# Roli Outsourcing nie nadaje się w „Użytkownicy i role” – konta firm są tylko w „Firmy zewnętrzne” (external.py)
+ASSIGNABLE_ROLES = [role for role in DOC_ROLES if role != ROLE_EXTERNAL]
+
+
 class DocUserGroupsSerializer(serializers.Serializer):
-    roles = serializers.ListField(child=serializers.ChoiceField(choices=list(DOC_ROLES)), required=False)
+    roles = serializers.ListField(child=serializers.ChoiceField(choices=ASSIGNABLE_ROLES), required=False)
     sections = serializers.ListField(child=serializers.ChoiceField(choices=list(INTERNAL_SECTIONS)), required=False)
     managers = serializers.ListField(child=serializers.ChoiceField(choices=list(DOC_MANAGERS)), required=False)
 

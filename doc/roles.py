@@ -99,7 +99,12 @@ def user_sections(user) -> set[str]:
 
 
 def section_people(section: str):
-    """Aktywne osoby, którym manager może przypisać krok sekcji: jej członkowie i managerowie."""
+    """
+    Aktywne osoby, którym manager może przypisać krok sekcji: jej członkowie i managerowie.
+    Outsourcing: konta aktywnych firm zewnętrznych (także te, które jeszcze nie ustawiły hasła).
+    """
+    if section == EXTERNAL_SECTION:
+        return get_user_model().objects.filter(groups__name=ROLE_EXTERNAL, external_company__is_active=True).distinct()
     names = [section] + ([SECTION_MANAGERS[section]] if is_managed(section) else [])
     return get_user_model().objects.filter(groups__name__in=names, is_active=True).distinct()
 

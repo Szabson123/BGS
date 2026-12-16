@@ -5,6 +5,7 @@ from BGS.mailing import app_url, send_mail_async
 
 from .models import Notification, ApprovalStep
 from .production import notify_new_instruction, shift_leaders_of
+from .external import mail_approval_waiting, notify_external_company
 from .roles import DOC_SECTIONS, is_external, is_managed, section_managers
 
 User = get_user_model()
@@ -31,18 +32,23 @@ def _create(recipients, kind, message, version, step=None, actor=None):
 
 
 def _mail(recipients, message, version) -> None:
+    # Firma zewnętrzna: suchy mail bez żadnych danych instrukcji (external.mail_approval_waiting)
+    external_users = [user for user in recipients if is_external(user)]
+    if external_users:
+        mail_approval_waiting(external_users)
+    recipients = [user for user in recipients if not is_external(user)]
+    if not recipients:
+        return
     document = version.document
     phase = document.phase
-    # Firma zewnętrzna: minimum danych – bez nazwiska autora i typu zmiany
-    external = bool(recipients) and all(is_external(user) for user in recipients)
     lines = [
         message,
         '',
         f"Dokument: {document.number} · {document.title}",
         f"Miejsce: {phase.operation.family.name} / {phase.operation.name} / {phase.name}",
-        f"Wersja: v{version.version_number}" + ('' if external else f" - dodał(a) {_person(version.uploaded_by)}"),
+        f"Wersja: v{version.version_number} - dodał(a) {_person(version.uploaded_by)}",
     ]
-    if version.change_type_id and not external:
+    if version.change_type_id:
         lines.append(f"Typ zmiany: {version.change_type.name}")
     if version.change_description.strip():
         lines.append(f"Opis zmiany: {version.change_description.strip()}")
@@ -105,6 +111,8 @@ def notify_version_finished(version, actor, comment: str = '') -> None:
                 f"{_label(version)} została zatwierdzona - operatorzy ją widzą.", version, actor=actor)
         # Produkcja z departamentu instrukcji: „Nowe” + mail
         notify_new_instruction(version)
+        # Firma zewnętrzna ze ścieżki: sucha informacja o wdrożeniu
+        notify_external_company(version)
     else:
         reason = f" Powód: {comment}" if comment else ''
         _create([version.uploaded_by], Kind.REJECTED,

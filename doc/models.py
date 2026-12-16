@@ -345,3 +345,34 @@ class Substitution(models.Model):
 
     def __str__(self):
         return f"{self.user} → {self.substitute} ({self.date_from}–{self.date_to})"
+
+
+# --- Firmy zewnętrzne ---------------------------------------------------------
+# Firma ma jedno konto (rola doc_external) – login, email główny, hasło ustawiane przez „Nowy użytkownik”.
+# Twórca wybiera firmę w kroku Outsourcing ścieżki akceptacji. Dodatkowe adresy (bez konta) dostają
+# po zatwierdzeniu całej ścieżki suchą informację o nowej instrukcji – bez numeru, tytułu i linku.
+
+class ExternalCompany(BaseModel):
+    name = models.CharField(max_length=150, unique=True)
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='external_company')
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ['name']
+        verbose_name_plural = 'external companies'
+
+    def __str__(self):
+        return self.name
+
+
+class ExternalCompanyEmail(models.Model):
+    """Dodatkowy adres firmy bez konta – tylko informacja o wdrożonej instrukcji."""
+    company = models.ForeignKey(ExternalCompany, on_delete=models.CASCADE, related_name='extra_emails')
+    email = models.EmailField()
+
+    class Meta:
+        ordering = ['email']
+        constraints = [models.UniqueConstraint(fields=['company', 'email'], name='doc_unique_company_email')]
+
+    def __str__(self):
+        return f"{self.company} · {self.email}"

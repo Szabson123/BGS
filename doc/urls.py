@@ -1,6 +1,8 @@
 from django.urls import path, include
 from rest_framework.routers import DefaultRouter
 
+from .external import ExternalCompanyViewSet
+
 from .models import Department, Factory, Family, Operation, Phase
 from .serializers import DepartmentSerializer, FactorySerializer, FamilySerializer, OperationSerializer, PhaseSerializer
 
@@ -23,6 +25,7 @@ router.register(r'departments', DepartmentViewSet, basename='doc-departments')
 router.register(r'change-types', ChangeTypeViewSet, basename='doc-change-types')
 router.register(r'documents', DocumentViewSet, basename='doc-documents')
 router.register(r'admin/users', DocUserViewSet, basename='doc-admin-users')
+router.register(r'admin/external-companies', ExternalCompanyViewSet, basename='doc-admin-external-companies')
 
 # Endpointy modułu BGS::DOC (/api/doc/...)
 urlpatterns = [

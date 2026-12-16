@@ -35,7 +35,7 @@ from .substitutions import (
 )
 from .roles import (
     is_doc_admin, can_add_documents, set_user_doc_groups, user_sections, member_sections, managed_sections,
-    is_managed, is_external, section_people, DOC_SECTIONS, EXTERNAL_SECTION, SECTION_MANAGERS,
+    is_managed, is_external, section_people, DOC_SECTIONS, EXTERNAL_SECTION, SECTION_MANAGERS, ROLE_EXTERNAL,
 )
 from .serializers import (
     FamilySerializer, OperationSerializer, PhaseSerializer, FactorySerializer, DepartmentSerializer,
@@ -894,6 +894,8 @@ class DocUserViewSet(mixins.ListModelMixin, mixins.CreateModelMixin, mixins.Upda
         # (jak w managerze warsztatów) – pozostałym nie pokazują się i nie da się ich zmienić
         if not self.request.user.is_superuser:
             queryset = queryset.exclude(Q(is_superuser=True) | Q(is_staff=True))
+        # Konta firm zewnętrznych są tylko w „Firmy zewnętrzne” – tu ich nie widać i nie da się ich zmienić
+        queryset = queryset.exclude(groups__name=ROLE_EXTERNAL).exclude(external_company__isnull=False)
         params = self.request.query_params
         search = params.get('search', '').strip()
         if search:
