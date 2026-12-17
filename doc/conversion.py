@@ -102,7 +102,8 @@ def start_background(target, *args) -> None:
 
 def send_to_converter(version_id: int, job_id: str) -> None:
     try:
-        version = DocumentVersion.objects.select_related('document__phase__operation__family').get(pk=version_id)
+        # all_objects: wersja usunięta w trakcie konwersji też dostaje PDF (kopia zapasowa ma być pełna)
+        version = DocumentVersion.all_objects.select_related('document__phase__operation__family').get(pk=version_id)
         if version.conversion_job_id != job_id:
             return  # w międzyczasie ponowiono – wysyła już nowsze zlecenie
         if not settings.DOC_CONVERTER_URL:
@@ -140,7 +141,7 @@ def _detail(response) -> str:
 
 def _mark_failed(version_id: int, job_id: str, error: str) -> None:
     # Tylko jeśli to nadal bieżące zlecenie – nie nadpisujemy wyniku nowszego
-    DocumentVersion.objects.filter(pk=version_id, conversion_job_id=job_id, conversion_status=Status.PENDING).update(
+    DocumentVersion.all_objects.filter(pk=version_id, conversion_job_id=job_id, conversion_status=Status.PENDING).update(
         conversion_status=Status.FAILED, conversion_error=error[:2000], updated_at=timezone.now(),
     )
 

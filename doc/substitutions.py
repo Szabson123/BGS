@@ -67,6 +67,7 @@ def substitution_candidates(user):
 def _pending_steps():
     return ApprovalStep.objects.filter(
         status=ApprovalStep.Status.PENDING, version__status=DocumentVersion.Status.PENDING,
+        version__deleted_at__isnull=True,
     ).select_related('version__document', 'assigned_to')
 
 

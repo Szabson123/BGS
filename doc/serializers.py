@@ -408,9 +408,15 @@ class DocumentListSerializer(serializers.ModelSerializer):
 
 class DocumentDetailSerializer(DocumentListSerializer):
     versions = DocumentVersionSerializer(many=True, read_only=True)
+    can_delete = serializers.SerializerMethodField()
 
     class Meta(DocumentListSerializer.Meta):
-        fields = DocumentListSerializer.Meta.fields + ['versions']
+        fields = DocumentListSerializer.Meta.fields + ['versions', 'can_delete']
+
+    def get_can_delete(self, obj) -> bool:
+        """Usunąć (instrukcję albo wersję) może dodający i administrator – kopia zostaje dla superużytkownika."""
+        user = self.context['request'].user
+        return bool(user and not is_external(user) and can_add_documents(user))
 
 
 def _validate_has_no_pending(document):
@@ -492,7 +498,9 @@ def resolve_assignees(path: list[str], assignees: dict) -> dict:
 
 def _create_version(document, file, change_description, approval_path, user, assignees=None,
                     change_type=None, add_approval_footer=True) -> DocumentVersion:
-    next_number = (document.versions.aggregate(m=Max('version_number'))['m'] or 0) + 1
+    # Numeracja liczy też usunięte wersje (kopia zostaje w bazie – numer się nie powtarza)
+    next_number = (DocumentVersion.all_objects.filter(document=document)
+                   .aggregate(m=Max('version_number'))['m'] or 0) + 1
     version = DocumentVersion.objects.create(
         document=document,
         version_number=next_number,

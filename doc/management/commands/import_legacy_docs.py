@@ -312,8 +312,9 @@ class Command(BaseCommand):
         manifest = []
         for row in rows:
             phase = self.get_phase(row.family, row.operation, row.phase)
-            existing = (Document.objects.filter(legacy_id=row.legacy_id).first()
-                        or Document.objects.filter(phase=phase, title__iexact=row.title).first())
+            # all_objects: instrukcja usunięta w BGS nie wraca przy ponownym imporcie
+            existing = (Document.all_objects.filter(legacy_id=row.legacy_id).first()
+                        or Document.all_objects.filter(phase=phase, title__iexact=row.title).first())
             if existing:
                 manifest.append(self.manifest_row(row, existing, 'istniał'))
                 continue

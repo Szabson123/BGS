@@ -1,4 +1,6 @@
-from django.contrib import admin
+from django.contrib import admin, messages
+
+from . import deletion
 
 from .models import (ApprovalStep, ApprovalStepAttachment, ChangeType, Document, DocumentVersion,
                      ExternalCompany, ExternalCompanyEmail,
@@ -24,17 +26,65 @@ class PhaseAdmin(admin.ModelAdmin):
     search_fields = ['name']
 
 
+class DeletedFilter(admin.SimpleListFilter):
+    title = 'usunięte'
+    parameter_name = 'usuniete'
+
+    def lookups(self, request, model_admin):
+        return [('tak', 'Usunięte (kopia)'), ('nie', 'Widoczne')]
+
+    def queryset(self, request, queryset):
+        if self.value() == 'tak':
+            return queryset.filter(deleted_at__isnull=False)
+        if self.value() == 'nie':
+            return queryset.filter(deleted_at__isnull=True)
+        return queryset
+
+
+class SoftDeleteAdmin(admin.ModelAdmin):
+    """
+    Panel widzi też usunięte przez dodających (kopia zapasowa). Przywrócić może tylko superużytkownik – akcją
+    „Przywróć usunięte”; pól deleted_* nie da się zmienić ręcznie.
+    """
+    actions = ['restore_deleted']
+
+    def get_queryset(self, request):
+        return self.model.all_objects.get_queryset()
+
+    def get_readonly_fields(self, request, obj=None):
+        return [*super().get_readonly_fields(request, obj), 'deleted_at', 'deleted_by']
+
+    def has_restore_permission(self, request):
+        return request.user.is_superuser
+
+    @admin.action(description='Przywróć usunięte', permissions=['restore'])
+    def restore_deleted(self, request, queryset):
+        restored = 0
+        for obj in queryset.filter(deleted_at__isnull=False):
+            self.restore(obj)
+            restored += 1
+        self.message_user(request, f'Przywrócono: {restored}.', messages.SUCCESS if restored else messages.WARNING)
+
+
 class DocumentVersionInline(admin.TabularInline):
     model = DocumentVersion
     extra = 0
-    readonly_fields = ['version_number', 'created_at']
+    readonly_fields = ['version_number', 'created_at', 'deleted_at', 'deleted_by']
+
+    def get_queryset(self, request):
+        return DocumentVersion.all_objects.get_queryset()
 
 
 @admin.register(Document)
-class DocumentAdmin(admin.ModelAdmin):
-    list_display = ['title', 'phase', 'factory', 'department', 'created_by', 'created_at', 'legacy_id']
+class DocumentAdmin(SoftDeleteAdmin):
+    list_display = ['title', 'phase', 'factory', 'department', 'created_by', 'created_at', 'legacy_id', 'deleted_at',
+                    'deleted_by']
+    list_filter = [DeletedFilter]
     search_fields = ['title', 'legacy_path']
     inlines = [DocumentVersionInline]
+
+    def restore(self, obj):
+        deletion.restore_document(obj)
 
 
 from .models import Notification  # noqa: E402
@@ -63,13 +113,16 @@ class ApprovalStepInline(admin.TabularInline):
 
 
 @admin.register(DocumentVersion)
-class DocumentVersionAdmin(admin.ModelAdmin):
+class DocumentVersionAdmin(SoftDeleteAdmin):
     list_display = ['document', 'version_number', 'status', 'change_type', 'uploaded_by', 'conversion_status',
-                    'created_at']
-    list_filter = ['status', 'conversion_status', 'change_type']
+                    'created_at', 'deleted_at', 'deleted_by']
+    list_filter = [DeletedFilter, 'status', 'conversion_status', 'change_type']
     search_fields = ['document__title', 'original_filename']
     raw_id_fields = ['document', 'uploaded_by', 'decided_by']
     inlines = [ApprovalStepInline]
+
+    def restore(self, obj):
+        deletion.restore_version(obj)
 
 
 class ApprovalStepAttachmentInline(admin.TabularInline):

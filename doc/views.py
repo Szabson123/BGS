@@ -26,6 +26,7 @@ from .models import (
     Notification, ChangeType, StepAssignmentLog, Substitution, NewInstructionNotice, VersionRevision,
 )
 from .withdrawal import ResubmitSerializer, withdraw_version
+from . import deletion
 from . import conversion
 from .notifications import notify_active_steps, notify_assigned, notify_version_finished, mark_step_read
 from .permissions import (HasDocAccess, IsDocAdmin, IsDocAdminOrReadOnly, CanAddDocuments, CanBrowseDocuments,
@@ -178,7 +179,7 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
 
     def get_permissions(self):
         # Dodawanie dokumentów i wersji – tylko dodający i administratorzy
-        if self.action in ('create', 'add_version', 'place', 'withdraw_version', 'resubmit_version'):
+        if self.action in ('create', 'add_version', 'place', 'withdraw_version', 'resubmit_version', 'remove'):
             return [CanAddDocuments()]
         return super().get_permissions()
 
@@ -202,7 +203,8 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         if not can_add_documents(user):
             # Akceptujący: tylko instrukcje, w których sam zatwierdził krok (dowolnej wersji, także wycofanej rundy)
             approved_by_user = ApprovalStep.objects.filter(
-                Q(version__document=OuterRef('pk')) | Q(revision__version__document=OuterRef('pk')),
+                Q(version__document=OuterRef('pk'), version__deleted_at__isnull=True)
+                | Q(revision__version__document=OuterRef('pk'), revision__version__deleted_at__isnull=True),
                 decided_by=user, status=ApprovalStep.Status.APPROVED,
             )
             queryset = queryset.filter(Exists(approved_by_user))
@@ -316,6 +318,31 @@ class DocumentViewSet(mixins.ListModelMixin, mixins.RetrieveModelMixin, mixins.C
         detail = self.get_queryset().get(pk=document.pk)
         return Response(DocumentDetailSerializer(detail, context={'request': request}).data)
 
+    @action(detail=True, methods=['post'], url_path='delete')
+    def remove(self, request, pk=None):
+        """
+        Usunięcie (body: confirm = „TAK JESTEM ŚWIADOMY”, version = id albo brak → cała instrukcja). Znika z widoku
+        wszystkich, ale zostaje w bazie jako kopia – przywraca tylko superużytkownik w panelu Django.
+        """
+        document = self.get_object()
+        if is_external(request.user):
+            return Response({'detail': 'Nie możesz usuwać instrukcji.'}, status=status.HTTP_403_FORBIDDEN)
+        if not deletion.confirmed(request.data.get('confirm')):
+            return Response({'confirm': [f'Wpisz „{deletion.CONFIRM_PHRASE}”, żeby potwierdzić.']},
+                            status=status.HTTP_400_BAD_REQUEST)
+        version_id = request.data.get('version')
+        with transaction.atomic():
+            Document.objects.select_for_update().filter(pk=document.pk).first()
+            if version_id in (None, ''):
+                deletion.delete_document(document, request.user)
+                return Response({'deleted': 'document'})
+            version = self._locked_version(document, version_id)
+            if document.versions.count() <= 1:
+                return Response({'detail': 'To jedyna wersja tej instrukcji – usuń całą instrukcję.'},
+                                status=status.HTTP_400_BAD_REQUEST)
+            deletion.delete_version(version, request.user)
+        return self._detail_response(request, document)
+
     @action(detail=True, methods=['post'], url_path=r'versions/(?P<version_id>\d+)/withdraw')
     def withdraw_version(self, request, pk=None, version_id=None):
         """„Wycofaj do poprawy” (body: reason) – wersja w akceptacji wraca do dodającego, akceptacje się zerują."""
@@ -416,6 +443,7 @@ class PendingApprovalsView(APIView):
             visibility,
             status=ApprovalStep.Status.PENDING,
             version__status=DocumentVersion.Status.PENDING,
+            version__deleted_at__isnull=True,
         ).order_by('version__created_at')
         active = [step for step in candidates if step in step.version.active_steps()]
         return Response(PendingApprovalSerializer(active, many=True, context={'request': request}).data)
@@ -431,7 +459,8 @@ class AssignStepView(APIView):
     def post(self, request, step_id):
         with transaction.atomic():
             step = get_object_or_404(ApprovalStep.objects.select_related('version'), pk=step_id)
-            version = DocumentVersion.objects.select_for_update().select_related('document').get(pk=step.version_id)
+            version = get_object_or_404(DocumentVersion.objects.select_for_update().select_related('document'),
+                                        pk=step.version_id)
             step.refresh_from_db()
 
             if not can_reassign_step(request.user, step, version):
@@ -552,7 +581,7 @@ class ApprovalStepDecisionView(APIView):
         with transaction.atomic():
             # Blokada wersji – dwie osoby z sekcji nie zdecydują jednocześnie
             step = get_object_or_404(ApprovalStep.objects.select_related('version'), pk=step_id)
-            version = DocumentVersion.objects.select_for_update().get(pk=step.version_id)
+            version = get_object_or_404(DocumentVersion.objects.select_for_update(), pk=step.version_id)
             step.refresh_from_db()
 
             if not can_decide_step(request.user, step):
@@ -620,7 +649,8 @@ class NotificationsView(APIView):
 
     def get(self, request):
         sync_substitutions()
-        mine = Notification.objects.filter(recipient=request.user)
+        mine = Notification.objects.filter(recipient=request.user, document__deleted_at__isnull=True).exclude(
+            version__deleted_at__isnull=False)
         unread = mine.filter(read_at__isnull=True).count()
         latest = mine.select_related('actor')[:NOTIFICATIONS_LIMIT]
         return Response({'unread_count': unread, 'results': NotificationSerializer(latest, many=True).data})
@@ -792,7 +822,7 @@ class ConversionCallbackView(APIView):
 
         Status = DocumentVersion.ConversionStatus
         with transaction.atomic():
-            version = get_object_or_404(DocumentVersion.objects.select_for_update(), pk=version_id)
+            version = get_object_or_404(DocumentVersion.all_objects.select_for_update(), pk=version_id)
             if version.conversion_status != Status.PENDING or version.conversion_job_id != request.data.get('job_id'):
                 return Response({'detail': 'Nieaktualne zlecenie konwersji.'}, status=status.HTTP_409_CONFLICT)
 
@@ -842,7 +872,8 @@ class OperatorDocumentsView(APIView):
 
         approved = DocumentVersion.objects.filter(status=DocumentVersion.Status.APPROVED).order_by('-version_number')
         documents = Document.objects.filter(
-            phase_id=phase_id, phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED
+            phase_id=phase_id, phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED,
+            versions__deleted_at__isnull=True,
         )
         # Opcjonalne zawężenie: ?factory=<id>&department=<id> (jak filtry w „Dokumentacji”)
         for param in ('factory', 'department'):
@@ -899,7 +930,7 @@ class OperatorDictionaryView(APIView):
         if not scope:
             return queryset
         documents = Document.objects.filter(
-            phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED,
+            phase__is_active=True, versions__status=DocumentVersion.Status.APPROVED, versions__deleted_at__isnull=True,
             **{SCOPED_DOCUMENTS_PATH[self.model]: OuterRef('pk')}, **scope,
         )
         return queryset.filter(Exists(documents))

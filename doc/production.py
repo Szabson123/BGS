@@ -160,7 +160,7 @@ def new_instruction_payload(notice: NewInstructionNotice) -> dict:
 
 def pending_notices(user):
     return (NewInstructionNotice.objects
-            .filter(recipient=user, acknowledged_at__isnull=True)
+            .filter(recipient=user, acknowledged_at__isnull=True, version__deleted_at__isnull=True)
             .select_related('version__document__phase__operation__family', 'version__document__department',
                             'version__change_type'))
 

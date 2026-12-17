@@ -73,7 +73,31 @@ class Factory(BaseModel):
 
 # --- Dokumenty i wersje ----------------------------------------------------
 
-class Document(BaseModel):
+class NotDeletedManager(models.Manager):
+    """
+    Domyślny manager dokumentów i wersji: bez usuniętych (deleted_at). Usunięte zostają w bazie i na dysku
+    jako kopia zapasowa – przywraca je tylko superużytkownik w panelu Django (all_objects).
+    Uwaga: złączenia (np. versions__status) nie przechodzą przez manager – tam trzeba dopisać deleted_at__isnull.
+    """
+    def get_queryset(self):
+        return super().get_queryset().filter(deleted_at__isnull=True)
+
+
+class SoftDeleteFields(models.Model):
+    deleted_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    deleted_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name='+'
+    )
+
+    objects = NotDeletedManager()
+    all_objects = models.Manager()
+
+    class Meta:
+        abstract = True
+        # Dostęp przez klucz obcy (np. step.version) widzi też usunięte – kroki i powiadomienia się nie sypią
+        base_manager_name = 'all_objects'
+
+class Document(SoftDeleteFields, BaseModel):
     """Dokument przypięty do fazy (a przez nią do operacji i rodziny). Kilka dokumentów może mieć tę samą fazę."""
     title = models.CharField(max_length=255)
     phase = models.ForeignKey(Phase, on_delete=models.PROTECT, related_name='documents')
@@ -86,7 +110,7 @@ class Document(BaseModel):
     # db_default – INSERT bez tej kolumny (np. proces sprzed migracji) nie łamie NOT NULL
     legacy_path = models.CharField(max_length=255, blank=True, default='', db_default='')
 
-    class Meta:
+    class Meta(SoftDeleteFields.Meta):
         ordering = ['-created_at']
 
     @property
@@ -123,7 +147,7 @@ def document_version_pdf_upload_to(instance, filename):
     return os.path.join('doc', 'documents', str(instance.document_id), f"v{instance.version_number}", 'pdf', filename)
 
 
-class DocumentVersion(BaseModel):
+class DocumentVersion(SoftDeleteFields, BaseModel):
     """
     Kolejna wersja pliku dokumentu. Wersji się nie nadpisuje.
     Operator widzi tylko najnowszą zatwierdzoną wersję dokumentu.
@@ -168,7 +192,7 @@ class DocumentVersion(BaseModel):
     # Dodający może przy wersji zaznaczyć „Nie wprowadzaj ścieżki akceptacji na dole pliku” – PDF bez stopki
     add_approval_footer = models.BooleanField(default=True)
 
-    class Meta:
+    class Meta(SoftDeleteFields.Meta):
         ordering = ['-version_number']
         constraints = [
             models.UniqueConstraint(fields=['document', 'version_number'], name='doc_version_unique_number'),
