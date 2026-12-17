@@ -165,6 +165,8 @@ class DocumentVersion(BaseModel):
     pdf_file = models.FileField(upload_to=document_version_pdf_upload_to, blank=True)
     # Kiedy PDF dostał stopkę z zatwierdzeniami (po akceptacji wszystkich sekcji); null = PDF bez stopki
     approvals_stamped_at = models.DateTimeField(null=True, blank=True)
+    # Dodający może przy wersji zaznaczyć „Nie wprowadzaj ścieżki akceptacji na dole pliku” – PDF bez stopki
+    add_approval_footer = models.BooleanField(default=True)
 
     class Meta:
         ordering = ['-version_number']

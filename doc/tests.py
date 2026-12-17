@@ -92,6 +92,25 @@ class DocApiTests(APITestCase):
         for step in version['approval_steps']:
             self.assertEqual(self.decide(users[step['section']], step['id']).status_code, 200)
 
+    def test_approval_footer_choice_is_per_version(self):
+        """Wybór „bez stopki” dotyczy jednej wersji – kolejna domyślnie znów ma stopkę."""
+        response = self.create_document()
+        document = response.json()
+        self.assertTrue(document['versions'][0]['add_approval_footer'])
+        self.approve_all(document['versions'][0])
+        small = ChangeType.objects.create(name='Mała', sections=['doc_bhp'])
+        self.client.force_authenticate(self.author)
+        response = self.client.post(f"/api/doc/documents/{document['id']}/versions/", {
+            'file': self.upload('v2.pdf'), 'change_description': 'x', 'change_type': small.id,
+            'add_approval_footer': 'false',
+        }, format='multipart')
+        self.assertEqual(response.status_code, 201, response.content)
+        v2 = response.json()['versions'][0]
+        self.assertFalse(v2['add_approval_footer'])
+        self.approve_all(v2)
+        response = self.add_version(document['id'], small)
+        self.assertTrue(response.json()['versions'][0]['add_approval_footer'])
+
     def test_dictionaries_read_for_doc_users_write_for_admin(self):
         self.client.force_authenticate(self.operator)
         self.assertEqual(self.client.get('/api/doc/families/').status_code, 200)
@@ -891,7 +910,7 @@ class DocConversionTests(APITestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def create(self, filename='instrukcja.xlsx', converter_response=None):
+    def create(self, filename='instrukcja.xlsx', converter_response=None, **extra):
         post = mock.Mock(return_value=converter_response or httpx.Response(202, json={'status': 'accepted'}))
         if isinstance(converter_response, Exception):
             post = mock.Mock(side_effect=converter_response)
@@ -900,7 +919,7 @@ class DocConversionTests(APITestCase):
             response = self.client.post('/api/doc/documents/', {
                 'title': 'T', 'phase': self.phase.id, 'factory': self.factory.id, 'department': self.department.id,
                 'file': SimpleUploadedFile(filename, b'xlsx-bytes'), 'approval_path': '["doc_quality"]',
-                'assignees': json.dumps({'doc_quality': self.quality.id}),
+                'assignees': json.dumps({'doc_quality': self.quality.id}), **extra,
             }, format='multipart')
         self.assertEqual(response.status_code, 201, response.content)
         return DocumentVersion.objects.get(document_id=response.json()['id']), post
@@ -1087,6 +1106,20 @@ class DocConversionTests(APITestCase):
         version.refresh_from_db()
         self.assertIsNotNone(version.approvals_stamped_at)
         post.assert_called_once()
+
+    def test_no_footer_when_author_unchecked_it(self):
+        """„Nie wprowadzaj ścieżki akceptacji na dole pliku” – PDF zostaje bez stopki, także przy poleceniu."""
+        version, _ = self.create(add_approval_footer='false', change_description='Komentarz dla akceptujących')
+        self.assertFalse(version.add_approval_footer)
+        self.assertEqual(version.change_description, 'Komentarz dla akceptujących')
+        self.callback(version, pdf=SimpleUploadedFile('document.pdf', b'%PDF-1.4 bez stopki'))
+        post = self.approve(version)
+        post.assert_not_called()
+        self.assertEqual(version.status, 'APPROVED')
+        self.assertIsNone(version.approvals_stamped_at)
+        with mock.patch('doc.conversion.httpx.post', post):
+            call_command('stamp_approval_footers', stdout=io.StringIO())
+        post.assert_not_called()
 
     def test_no_footer_for_versions_without_approval_steps(self):
         """Wersje z importu ze starej bazy (bez kroków akceptacji) zostają bez stopki."""

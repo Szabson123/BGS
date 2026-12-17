@@ -269,6 +269,7 @@ class DocumentVersionSerializer(serializers.ModelSerializer):
             'decided_by_name', 'decided_at', 'decision_comment', 'approval_steps',
             'pdf_url', 'conversion_status', 'conversion_status_display', 'conversion_error', 'can_retry_conversion',
             'round', 'revisions', 'can_withdraw', 'can_resubmit', 'resubmit_path', 'resubmit_assignees',
+            'add_approval_footer',
         ]
 
     def _user(self):
@@ -490,7 +491,7 @@ def resolve_assignees(path: list[str], assignees: dict) -> dict:
 
 
 def _create_version(document, file, change_description, approval_path, user, assignees=None,
-                    change_type=None) -> DocumentVersion:
+                    change_type=None, add_approval_footer=True) -> DocumentVersion:
     next_number = (document.versions.aggregate(m=Max('version_number'))['m'] or 0) + 1
     version = DocumentVersion.objects.create(
         document=document,
@@ -500,6 +501,7 @@ def _create_version(document, file, change_description, approval_path, user, ass
         change_description=change_description,
         change_type=change_type,
         uploaded_by=user,
+        add_approval_footer=add_approval_footer,
     )
     create_approval_steps(version, approval_path, user, assignees)
     if needs_conversion(version.original_filename):
@@ -618,9 +620,11 @@ class DocumentCreateSerializer(PlaceFieldsMixin):
     """
     title = serializers.CharField(max_length=255)
     file = serializers.FileField()
+    # Pierwsza wersja: nieobowiązkowy komentarz dodającego (widzą go akceptujący)
     change_description = serializers.CharField(required=False, allow_blank=True, default='')
     approval_path = ApprovalPathField()
     assignees = AssigneesField(required=False, default=dict)
+    add_approval_footer = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
         attrs['assignees'] = resolve_assignees(attrs['approval_path'], attrs.get('assignees') or {})
@@ -632,12 +636,14 @@ class DocumentCreateSerializer(PlaceFieldsMixin):
         change_description = validated_data.pop('change_description')
         approval_path = validated_data.pop('approval_path')
         assignees = validated_data.pop('assignees')
+        add_footer = validated_data.pop('add_approval_footer')
         new_place = validated_data.pop('_new_place', None)
         with transaction.atomic():
             if new_place:
                 validated_data['phase'] = create_place(new_place)
             document = Document.objects.create(created_by=user, **validated_data)
-            _create_version(document, file, change_description, approval_path, user, assignees)
+            _create_version(document, file, change_description, approval_path, user, assignees,
+                            add_approval_footer=add_footer)
         return document
 
 
@@ -658,6 +664,8 @@ class DocumentVersionCreateSerializer(serializers.Serializer):
                         'does_not_exist': 'Ten typ zmiany nie jest już dostępny.'},
     )
     assignees = AssigneesField(required=False, default=dict)
+    # Każda wersja od nowa: domyślnie ze stopką zatwierdzeń
+    add_approval_footer = serializers.BooleanField(required=False, default=True)
 
     def validate(self, attrs):
         _validate_has_no_pending(self.context['document'])
@@ -681,6 +689,7 @@ class DocumentVersionCreateSerializer(serializers.Serializer):
                 self.context['request'].user,
                 validated_data['assignees'],
                 validated_data['change_type'],
+                add_approval_footer=validated_data['add_approval_footer'],
             )
 
 

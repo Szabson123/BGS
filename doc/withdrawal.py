@@ -67,6 +67,8 @@ class ResubmitSerializer(serializers.Serializer):
         error_messages={'does_not_exist': 'Ten typ zmiany nie jest już dostępny.'},
     )
     assignees = AssigneesField(required=False, default=dict)
+    # Bez pola – zostaje wybór z wycofanej wersji
+    add_approval_footer = serializers.BooleanField(required=False)
 
     def validate(self, attrs):
         version = self.context['version']
@@ -125,6 +127,9 @@ class ResubmitSerializer(serializers.Serializer):
         if data.get('change_type'):
             version.change_type = data['change_type']
             fields.append('change_type')
+        if 'add_approval_footer' in data:
+            version.add_approval_footer = data['add_approval_footer']
+            fields.append('add_approval_footer')
         if data.get('title'):
             version.document.title = data['title'].strip()
             version.document.save(update_fields=['title', 'updated_at'])

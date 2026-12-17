@@ -198,7 +198,8 @@ def _section_approvals(version: DocumentVersion) -> list[tuple[str, dict]]:
 
 
 def needs_approval_footer(version: DocumentVersion) -> bool:
-    return (version.status == DocumentVersion.Status.APPROVED and version.conversion_status == Status.DONE
+    return (version.add_approval_footer
+            and version.status == DocumentVersion.Status.APPROVED and version.conversion_status == Status.DONE
             and bool(version.pdf_file) and version.approvals_stamped_at is None
             and version.approval_steps.filter(status=ApprovalStep.Status.APPROVED).exists())
 
